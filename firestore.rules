@@ -157,6 +157,20 @@ service cloud.firestore {
         && data.timestamp is number;
     }
 
+    // Validation for CampEvent (Realized fundraising events)
+    function isValidCampEvent(data) {
+      return data.keys().hasAll(['name', 'category', 'date', 'grossRevenue', 'totalExpense', 'netCash', 'timestamp'])
+        && data.keys().hasOnly(['name', 'category', 'date', 'grossRevenue', 'totalExpense', 'netCash', 'observation', 'timestamp'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 50
+        && data.date is string && data.date.size() == 10
+        && data.grossRevenue is number && data.grossRevenue >= 0
+        && data.totalExpense is number && data.totalExpense >= 0
+        && data.netCash is number
+        && (!data.keys().contains('observation') || (data.observation is string && data.observation.size() <= 300))
+        && data.timestamp is number;
+    }
+
     // Default deny
     match /{document=**} {
       allow read, write: if false;
@@ -229,6 +243,13 @@ service cloud.firestore {
       allow get, delete: if isVerified() && isValidId(historyId);
       allow create: if isVerified() && isValidId(historyId) && isValidPaymentHistory(incoming());
       allow update, delete: if isVerified() && isValidId(historyId);
+    }
+
+    match /camp_events/{eventId} {
+      allow list: if isVerified();
+      allow get, delete: if isVerified() && isValidId(eventId);
+      allow create: if isVerified() && isValidId(eventId) && isValidCampEvent(incoming());
+      allow update: if isVerified() && isValidId(eventId) && isValidCampEvent(incoming()) && incoming().timestamp == existing().timestamp;
     }
   }
 }

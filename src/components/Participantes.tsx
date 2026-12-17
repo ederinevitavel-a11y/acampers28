@@ -2,11 +2,11 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Plus, Trash2, User, CreditCard, Search, 
   Calendar as CalendarIcon, IdCard, CheckCircle2, 
-  XCircle, ChevronRight, Bell, Receipt, 
+  XCircle, ChevronRight, Receipt, 
   Edit3, Users, FileSpreadsheet, FileText, FileSignature, FileStack,
-  Phone, AlertCircle, Info, Filter,
-  ArrowUpRight, Download, MoreHorizontal,
-  Target, Rocket, Car, Clock, MessageSquare, QrCode
+  Phone, AlertCircle, AlertTriangle,
+  ArrowUpRight, Download, X,
+  Rocket, Car, Clock, MessageSquare, QrCode
 } from 'lucide-react';
 import { Participant, Installment, Dependent, PaymentHistory } from '../types';
 import { cn, formatDate, formatCurrency, maskPhone, maskRG } from '../lib/utils';
@@ -22,26 +22,135 @@ import autoTable from 'jspdf-autotable';
 import QRCode from 'qrcode';
 
 const CAMP_DATE = new Date('2028-01-29T00:00:00'); // Novo Acampa 28 date
+const MAX_DEADLINE_MONTH = '2028-01';
+
+const getDefaultStartMonth = () => {
+  const now = new Date();
+  const current = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  return current > MAX_DEADLINE_MONTH ? MAX_DEADLINE_MONTH : current;
+};
 
 const getMaxInstallments = (startMonthStr?: string) => {
-  let year = new Date().getFullYear();
-  let month = new Date().getMonth() + 1; // 1-12
+  const now = new Date();
+  let year = now.getFullYear();
+  let month = now.getMonth() + 1; // 1-12
   
-  if (startMonthStr) {
+  if (startMonthStr && /^\d{4}-\d{2}$/.test(startMonthStr)) {
     const [y, m] = startMonthStr.split('-');
-    if (y && m) {
-      year = parseInt(y, 10);
-      month = parseInt(m, 10);
-    }
+    year = parseInt(y, 10);
+    month = parseInt(m, 10);
   }
   
-  // Deadline: Dec 2027
-  const targetYear = 2027;
-  const targetMonth = 12;
+  // Deadline: Jan 2028 (01/2028)
+  const targetYear = 2028;
+  const targetMonth = 1;
   
   // Total months available from start month
   const totalMonths = ((targetYear - year) * 12) + (targetMonth - month) + 1;
   return Math.max(1, totalMonths);
+};
+
+const getRemainingMonthsToDeadline = () => getMaxInstallments(getDefaultStartMonth());
+
+const getLastInstallmentMonthLabel = (startMonthStr: string, installmentsCount: number) => {
+  if (!startMonthStr || !/^\d{4}-\d{2}$/.test(startMonthStr)) return '01/2028';
+  const [y, m] = startMonthStr.split('-').map(Number);
+  const totalOffset = (y * 12 + (m - 1)) + Math.max(1, installmentsCount) - 1;
+  const endYear = Math.floor(totalOffset / 12);
+  const endMonth = (totalOffset % 12) + 1;
+  return `${String(endMonth).padStart(2, '0')}/${endYear}`;
+};
+
+const incrementMonth = (monthStr: string) => {
+  if (!monthStr || !/^\d{4}-\d{2}$/.test(monthStr)) return getDefaultStartMonth();
+  const [yStr, mStr] = monthStr.split('-');
+  let y = parseInt(yStr, 10);
+  let m = parseInt(mStr, 10) + 1;
+  if (m > 12) {
+    m = 1;
+    y += 1;
+  }
+  const next = `${y}-${String(m).padStart(2, '0')}`;
+  return next > MAX_DEADLINE_MONTH ? MAX_DEADLINE_MONTH : next;
+};
+
+const clampMonthToDeadline = (monthStr: string, minMonth?: string) => {
+  if (!monthStr || !/^\d{4}-\d{2}$/.test(monthStr)) return minMonth || getDefaultStartMonth();
+  let res = monthStr > MAX_DEADLINE_MONTH ? MAX_DEADLINE_MONTH : monthStr;
+  if (minMonth && res < minMonth) res = minMonth;
+  return res;
+};
+
+const SHORT_MONTH_NAMES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+
+const formatShortMonthYear = (monthStr: string) => {
+  if (!monthStr || !/^\d{4}-\d{2}$/.test(monthStr)) return monthStr;
+  const [yStr, mStr] = monthStr.split('-');
+  const mIdx = parseInt(mStr, 10) - 1;
+  return `${SHORT_MONTH_NAMES[mIdx] || mStr}/${yStr.slice(2)}`;
+};
+
+const getAvailableMonthsRange = (minMonth: string): string[] => {
+  const start = clampMonthToDeadline(minMonth);
+  const [startY, startM] = start.split('-').map(Number);
+  const [endY, endM] = MAX_DEADLINE_MONTH.split('-').map(Number);
+  const months: string[] = [];
+  let y = startY;
+  let m = startM;
+  while (y < endY || (y === endY && m <= endM)) {
+    months.push(`${y}-${String(m).padStart(2, '0')}`);
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+  }
+  return months.length > 0 ? months : [MAX_DEADLINE_MONTH];
+};
+
+const getSemesterPresetMonths = (minMonth: string, midYearMonth: 6 | 7): string[] => {
+  const available = getAvailableMonthsRange(minMonth);
+  const semesterMonths = available.filter(ym => {
+    const m = parseInt(ym.split('-')[1], 10);
+    return m === midYearMonth || m === 12;
+  });
+  return semesterMonths.length > 0 ? semesterMonths : [available[0]];
+};
+
+const areMonthsConsecutive = (months: string[]): boolean => {
+  if (months.length <= 1) return true;
+  const sorted = [...months].sort();
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] !== incrementMonth(sorted[i - 1])) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const buildConsecutiveMonths = (startMonth: string, count: number): string[] => {
+  const months: string[] = [];
+  const [startYearStr, startMonthStr] = startMonth.split('-');
+  let y = parseInt(startYearStr, 10);
+  let m = parseInt(startMonthStr, 10);
+  for (let i = 0; i < count; i++) {
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+    const ym = `${y}-${String(m).padStart(2, '0')}`;
+    if (ym > MAX_DEADLINE_MONTH) break;
+    months.push(ym);
+    m += 1;
+  }
+  return months;
+};
+
+const buildDueDate = (monthStr: string, dueDay: number): string => {
+  const [y, m] = monthStr.split('-').map(Number);
+  const daysInMonth = new Date(y, m, 0).getDate();
+  const safeDay = Math.min(Math.max(1, dueDay || 10), daysInMonth);
+  return `${y}-${String(m).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
 };
 
 const Participantes: React.FC = () => {
@@ -52,6 +161,7 @@ const Participantes: React.FC = () => {
   const [selectedParticipantId, setSelectedParticipantId] = useState<string | null>(null);
   const [showPixModal, setShowPixModal] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'overdue' | 'ontrack' | 'paid' | 'exempt'>('all');
   const [logoBase64, setLogoBase64] = useState<string | null>(null);
   const [logoBgColor, setLogoBgColor] = useState<[number, number, number]>([15, 23, 42]);
   const [pixQrBase64, setPixQrBase64] = useState<string | null>(null);
@@ -128,13 +238,90 @@ const Participantes: React.FC = () => {
     birthDate: '1990-01-01',
     transport: 'Carro' as 'Carro' | 'Ônibus',
     installments: getMaxInstallments(),
+    installmentMode: 'monthly' as 'monthly' | 'custom',
+    customMonths: getSemesterPresetMonths(getDefaultStartMonth(), 7),
     dueDay: 10,
     observation: '',
     isPaid: false,
-    startMonth: new Date().toISOString().substring(0, 7),
+    startMonth: getDefaultStartMonth(),
+    recalcStartMonth: getDefaultStartMonth(),
+    recalcInstallments: 1,
+    recalcCustomMonths: getSemesterPresetMonths(getDefaultStartMonth(), 7),
     dependents: [] as Dependent[]
   });
   const [editingId, setEditingId] = useState<string | null>(null);
+
+  const editContext = useMemo(() => {
+    if (!editingId) return null;
+    const originalParticipant = allParticipants.find(p => p.id === editingId) || null;
+    const pInsts = allInstallments
+      .filter(i => i.participantId === editingId)
+      .sort((a, b) => a.month.localeCompare(b.month));
+    const paidOrPartial = pInsts.filter(i => i.isPaid || (i.paidAmount || 0) > 0);
+    const unpaid = pInsts.filter(i => !i.isPaid && !((i.paidAmount || 0) > 0));
+    const hasPayments = paidOrPartial.length > 0;
+    const totalPaid = pInsts.reduce((sum, i) => sum + (i.paidAmount || (i.isPaid ? i.amount : 0)), 0);
+
+    const currentMonth = getDefaultStartMonth();
+    const remainingMonthsFromToday = getRemainingMonthsToDeadline();
+    let recalcMinMonth = currentMonth;
+    let lastPaidMonth = '';
+    if (paidOrPartial.length > 0) {
+      lastPaidMonth = paidOrPartial[paidOrPartial.length - 1].month;
+      const nextAfterPaid = incrementMonth(lastPaidMonth);
+      recalcMinMonth = nextAfterPaid > currentMonth ? nextAfterPaid : currentMonth;
+    }
+
+    const defaultRecalcStart = unpaid.length > 0
+      ? clampMonthToDeadline(unpaid[0].month, recalcMinMonth)
+      : clampMonthToDeadline(currentMonth > recalcMinMonth ? currentMonth : recalcMinMonth, recalcMinMonth);
+
+    const initialRecalcInstallments = Math.min(
+      Math.max(1, unpaid.length || 1),
+      getMaxInstallments(defaultRecalcStart),
+      remainingMonthsFromToday
+    );
+
+    return {
+      originalParticipant,
+      pInsts,
+      paidOrPartial,
+      unpaid,
+      hasPayments,
+      totalPaid,
+      lastPaidMonth,
+      recalcMinMonth,
+      defaultRecalcStart,
+      initialRecalcInstallments
+    };
+  }, [editingId, allParticipants, allInstallments]);
+
+  const participantBalancesMap = useMemo(() => {
+    const paidByParticipant: Record<string, number> = {};
+    const countByParticipant: Record<string, number> = {};
+
+    allInstallments.forEach(inst => {
+      countByParticipant[inst.participantId] = (countByParticipant[inst.participantId] || 0) + 1;
+      const paidVal = inst.paidAmount || (inst.isPaid ? inst.amount : 0);
+      paidByParticipant[inst.participantId] = (paidByParticipant[inst.participantId] || 0) + paidVal;
+    });
+
+    const result: Record<string, { totalPaid: number; remaining: number }> = {};
+    allParticipants.forEach(p => {
+      const totalVal = p.totalValue || 0;
+      const isExempt = totalVal === 0;
+      const hasInsts = (countByParticipant[p.id] || 0) > 0;
+      const totalPaid = isExempt
+        ? 0
+        : hasInsts
+          ? (paidByParticipant[p.id] || 0)
+          : (p.isPaid ? totalVal : 0);
+      const remaining = isExempt || p.isPaid ? 0 : Math.max(0, totalVal - totalPaid);
+      result[p.id] = { totalPaid, remaining };
+    });
+
+    return result;
+  }, [allParticipants, allInstallments]);
 
   const overdueList = useMemo(() => {
     const today = new Date();
@@ -185,21 +372,71 @@ const Participantes: React.FC = () => {
     const overdueInsts = allInstallments.filter(inst => 
       inst.participantId === participantId && 
       !inst.isPaid && 
-      new Date(inst.dueDate + 'T12:00:00') < today
-    ).sort((a, b) => new Date(a.dueDate + 'T12:00:00').getTime() - new Date(b.dueDate + 'T12:00:00').getTime());
+      new Date((inst.dueDate || `${inst.month}-10`) + 'T12:00:00') < today
+    ).sort((a, b) => new Date((a.dueDate || `${a.month}-10`) + 'T12:00:00').getTime() - new Date((b.dueDate || `${b.month}-10`) + 'T12:00:00').getTime());
     
     if (overdueInsts.length === 0) return null;
     const oldest = overdueInsts[0];
-    const dueDateObj = new Date(oldest.dueDate + 'T12:00:00');
+    const dueDateObj = new Date((oldest.dueDate || `${oldest.month}-10`) + 'T12:00:00');
     const diffTime = Math.abs(today.getTime() - dueDateObj.getTime());
     const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+    const totalOverdueAmount = overdueInsts.reduce(
+      (sum, inst) => sum + Math.max(0, inst.amount - (inst.paidAmount || 0)),
+      0
+    );
     return {
       dueDate: oldest.dueDate,
       daysOverdue: diffDays,
-      amount: oldest.amount,
+      amount: totalOverdueAmount,
       count: overdueInsts.length
     };
   };
+
+  const summaryStats = useMemo(() => {
+    let totalDependents = 0;
+    let paidCount = 0;
+    let exemptCount = 0;
+    let overdueCount = 0;
+    let onTrackCount = 0;
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    allParticipants.forEach(p => {
+      totalDependents += p.dependents?.length || 0;
+      if (!p.totalValue || p.totalValue === 0) {
+        exemptCount++;
+        return;
+      }
+      if (p.isPaid) {
+        paidCount++;
+        return;
+      }
+      const hasOverdue = allInstallments.some(inst =>
+        inst.participantId === p.id &&
+        !inst.isPaid &&
+        new Date((inst.dueDate || `${inst.month}-10`) + 'T12:00:00') < today
+      );
+      if (hasOverdue) {
+        overdueCount++;
+      } else {
+        onTrackCount++;
+      }
+    });
+
+    const totalOverdueAmount = overdueList.reduce((sum, item) => sum + item.totalOverdue, 0);
+
+    return {
+      totalTitulares: allParticipants.length,
+      totalDependents,
+      totalInscritos: allParticipants.length + totalDependents,
+      paidCount,
+      exemptCount,
+      overdueCount,
+      onTrackCount,
+      totalOverdueAmount,
+    };
+  }, [allParticipants, allInstallments, overdueList]);
 
   const calculateAgeAtCamp = (birthDateStr: string) => {
     if (!birthDateStr) return 0;
@@ -278,13 +515,34 @@ const Participantes: React.FC = () => {
       };
     });
     
+    const currentMonthStr = getDefaultStartMonth();
+    const remainingMonthsFromToday = getRemainingMonthsToDeadline();
+    const rawStartMonth = formData.startMonth && /^\d{4}-\d{2}$/.test(formData.startMonth)
+      ? formData.startMonth
+      : currentMonthStr;
+    const effectiveStartMonth = clampMonthToDeadline(rawStartMonth, !editingId ? currentMonthStr : undefined);
+    const maxAllowedInstallments = Math.min(getMaxInstallments(effectiveStartMonth), remainingMonthsFromToday);
+    const effectiveInstallments = Math.min(Math.max(1, formData.installments), maxAllowedInstallments);
+
+    const normalMinAllowed = !editingId ? currentMonthStr : '2000-01';
+    const sanitizedNormalCustomMonths = Array.from(
+      new Set<string>(
+        (formData.customMonths || [])
+          .filter(m => /^\d{4}-\d{2}$/.test(m) && m >= normalMinAllowed && m <= MAX_DEADLINE_MONTH)
+      )
+    ).sort();
+    const normalMonths = formData.installmentMode === 'custom'
+      ? (sanitizedNormalCustomMonths.length > 0 ? sanitizedNormalCustomMonths : [effectiveStartMonth])
+      : buildConsecutiveMonths(effectiveStartMonth, effectiveInstallments);
+
     const participantData = {
       name: formData.name,
       rg: formData.rg,
       phone: formData.phone,
       birthDate: formData.birthDate,
       transport: formData.transport,
-      installments: formData.installments,
+      installments: normalMonths.length,
+      installmentMode: formData.installmentMode,
       dueDay: formData.dueDay,
       observation: formData.observation,
       isPaid: formData.isPaid,
@@ -297,79 +555,179 @@ const Participantes: React.FC = () => {
     
     try {
       if (editingId) {
-        // Update existing participant
-        await updateDoc(doc(db, 'participants', editingId), participantData);
-        
-        // Update existing installments or regenerate if no payments have been made
+        // Update existing installments or regenerate/recalculate
         const q = query(collection(db, 'installments'), where('participantId', '==', editingId));
         const snapshot = await getDocs(q);
         
-        const existingInstallments = snapshot.docs.map(d => d.data());
-        const hasPayments = existingInstallments.some(i => (i.paidAmount || 0) > 0 || i.isPaid);
+        const existingDocs = snapshot.docs
+          .map(d => ({ ref: d.ref, id: d.id, data: d.data() as Installment }))
+          .sort((a, b) => a.data.month.localeCompare(b.data.month));
+        const paidOrPartialDocs = existingDocs.filter(d => d.data.isPaid || (d.data.paidAmount || 0) > 0);
+        const unpaidDocs = existingDocs.filter(d => !d.data.isPaid && !((d.data.paidAmount || 0) > 0));
+        const hasPayments = paidOrPartialDocs.length > 0;
 
         if (!hasPayments || snapshot.empty) {
-          // Regenerate installments to match new total/installment count
+          const originalParticipant = allParticipants.find(p => p.id === editingId);
+          const effectiveIsPaid = (originalParticipant && (originalParticipant.totalValue || 0) === 0 && totalValue > 0)
+            ? false
+            : (totalValue === 0 ? true : formData.isPaid);
+
+          await updateDoc(doc(db, 'participants', editingId), {
+            ...participantData,
+            isPaid: effectiveIsPaid
+          });
+
+          // Regenerate installments to match new total/installment count/date
           const batch = writeBatch(db);
           // Delete old ones first
           snapshot.docs.forEach(d => batch.delete(d.ref));
           
-          if (totalValue > 0 && formData.installments > 0) {
-            const installmentAmount = totalValue / formData.installments;
-            const [startYearStr, startMonthStr] = formData.startMonth.split('-');
-            let currentYear = parseInt(startYearStr, 10);
-            let currentMonth = parseInt(startMonthStr, 10);
-            
+          if (totalValue > 0 && normalMonths.length > 0) {
+            const installmentAmount = totalValue / normalMonths.length;
             const userEmail = auth.currentUser?.email || 'N/A';
             const now = new Date().toISOString();
-            for (let i = 0; i < formData.installments; i++) {
-              if (currentMonth > 12) { currentMonth = 1; currentYear++; }
-              const monthStr = `${currentYear}-${String(currentMonth).padStart(2, '0')}`;
-              const dueDate = `${currentYear}-${String(currentMonth).padStart(2, '0')}-${String(formData.dueDay).padStart(2, '0')}`;
+            for (const monthStr of normalMonths) {
+              const dueDate = buildDueDate(monthStr, formData.dueDay);
               const instRef = doc(collection(db, 'installments'));
               batch.set(instRef, {
                 participantId: editingId,
                 participantName: formData.name,
                 amount: installmentAmount,
-                paidAmount: formData.isPaid ? installmentAmount : 0,
+                paidAmount: effectiveIsPaid ? installmentAmount : 0,
                 month: monthStr,
                 dueDate: dueDate,
-                isPaid: formData.isPaid,
-                paidByEmail: formData.isPaid ? userEmail : null,
-                paidAt: formData.isPaid ? now : null,
+                isPaid: effectiveIsPaid,
+                paidByEmail: effectiveIsPaid ? userEmail : null,
+                paidAt: effectiveIsPaid ? now : null,
                 timestamp: Date.now()
               });
-              currentMonth++;
             }
           }
           await batch.commit();
         } else {
-          // Just update the names for consistency
-          const batch = writeBatch(db);
-          snapshot.docs.forEach(d => {
-            batch.update(d.ref, { participantName: formData.name });
-          });
-          await batch.commit();
+          // Participant already has payments: check if financial plan or dates changed and recalculate remaining balance
+          const originalParticipant = allParticipants.find(p => p.id === editingId);
+          const totalPaid = existingDocs.reduce(
+            (sum, d) => sum + (d.data.paidAmount || (d.data.isPaid ? d.data.amount : 0)),
+            0
+          );
+          const remainingBalance = Math.max(0, totalValue - totalPaid);
+
+          const lastPaidMonth = paidOrPartialDocs[paidOrPartialDocs.length - 1].data.month;
+          const nextAfterPaid = incrementMonth(lastPaidMonth);
+          const recalcMinMonth = nextAfterPaid > currentMonthStr ? nextAfterPaid : currentMonthStr;
+
+          const effectiveRecalcStart = clampMonthToDeadline(formData.recalcStartMonth, recalcMinMonth);
+          const maxRecalcAllowed = Math.min(getMaxInstallments(effectiveRecalcStart), remainingMonthsFromToday);
+          const effectiveRecalcCount = Math.min(
+            Math.max(1, formData.recalcInstallments),
+            maxRecalcAllowed
+          );
+
+          const sanitizedRecalcCustomMonths = Array.from(
+            new Set<string>(
+              (formData.recalcCustomMonths || [])
+                .filter(m => /^\d{4}-\d{2}$/.test(m) && m >= recalcMinMonth && m <= MAX_DEADLINE_MONTH)
+            )
+          ).sort();
+          const recalcMonths = formData.installmentMode === 'custom'
+            ? (sanitizedRecalcCustomMonths.length > 0 ? sanitizedRecalcCustomMonths : [effectiveRecalcStart])
+            : buildConsecutiveMonths(effectiveRecalcStart, effectiveRecalcCount);
+
+          const currentUnpaidMonths = unpaidDocs.map(d => d.data.month);
+          const targetUnpaidMonths = remainingBalance > 0.01 ? recalcMonths : [];
+          const currentUnpaidSum = unpaidDocs.reduce((sum, d) => sum + d.data.amount, 0);
+
+          const totalValueChanged = Math.abs(totalValue - (originalParticipant?.totalValue || 0)) > 0.01;
+          const balanceMismatch = Math.abs(currentUnpaidSum - remainingBalance) > 0.05;
+          const dueDayChanged = formData.dueDay !== (originalParticipant?.dueDay || 10) ||
+            unpaidDocs.some(d => d.data.dueDate !== buildDueDate(d.data.month, formData.dueDay));
+          const scheduleChanged = JSON.stringify(currentUnpaidMonths) !== JSON.stringify(targetUnpaidMonths);
+          const needsRecalculation = totalValueChanged || balanceMismatch || dueDayChanged || scheduleChanged;
+
+          if (needsRecalculation) {
+            const batch = writeBatch(db);
+            const paidLastAtDeadline = lastPaidMonth >= MAX_DEADLINE_MONTH;
+
+            // Preserve paid installments; finalize partial ones so unpaid balance moves cleanly
+            paidOrPartialDocs.forEach((d, idx) => {
+              const isLastPaidDoc = idx === paidOrPartialDocs.length - 1;
+              if (paidLastAtDeadline && isLastPaidDoc && remainingBalance > 0.01) {
+                batch.update(d.ref, {
+                  participantName: formData.name,
+                  amount: (d.data.paidAmount || 0) + remainingBalance,
+                  isPaid: false
+                });
+              } else if (!d.data.isPaid && (d.data.paidAmount || 0) > 0) {
+                batch.update(d.ref, {
+                  participantName: formData.name,
+                  amount: d.data.paidAmount,
+                  isPaid: true
+                });
+              } else {
+                batch.update(d.ref, { participantName: formData.name });
+              }
+            });
+
+            // Remove old unpaid installments
+            unpaidDocs.forEach(d => batch.delete(d.ref));
+
+            // Create new installments for remaining balance up to 01/2028
+            let generatedCount = 0;
+            if (remainingBalance > 0.01 && !paidLastAtDeadline && recalcMonths.length > 0) {
+              const instAmount = remainingBalance / recalcMonths.length;
+              for (const monthStr of recalcMonths) {
+                const dueDate = buildDueDate(monthStr, formData.dueDay);
+                const instRef = doc(collection(db, 'installments'));
+                batch.set(instRef, {
+                  participantId: editingId,
+                  participantName: formData.name,
+                  amount: instAmount,
+                  paidAmount: 0,
+                  month: monthStr,
+                  dueDate,
+                  isPaid: false,
+                  paidByEmail: null,
+                  paidAt: null,
+                  timestamp: Date.now()
+                });
+                generatedCount++;
+              }
+            }
+
+            const updatedParticipantData = {
+              ...participantData,
+              installments: paidOrPartialDocs.length + generatedCount,
+              isPaid: remainingBalance <= 0.01
+            };
+            batch.update(doc(db, 'participants', editingId), updatedParticipantData);
+            await batch.commit();
+          } else {
+            // Only profile/observation fields changed: preserve existing installments
+            await updateDoc(doc(db, 'participants', editingId), {
+              ...participantData,
+              installments: originalParticipant?.installments || existingDocs.length,
+              isPaid: originalParticipant?.isPaid ?? formData.isPaid
+            });
+            const batch = writeBatch(db);
+            snapshot.docs.forEach(d => {
+              batch.update(d.ref, { participantName: formData.name });
+            });
+            await batch.commit();
+          }
         }
       } else {
         // Add new participant
         const docRef = await addDoc(collection(db, 'participants'), participantData);
         
         // Generate installments
-        if (totalValue > 0 && formData.installments > 0) {
+        if (totalValue > 0 && normalMonths.length > 0) {
           const batch = writeBatch(db);
-          const installmentAmount = totalValue / formData.installments;
-          
-          const [startYearStr, startMonthStr] = formData.startMonth.split('-');
-          let currentYear = parseInt(startYearStr, 10);
-          let currentMonth = parseInt(startMonthStr, 10);
-          
+          const installmentAmount = totalValue / normalMonths.length;
           const userEmail = auth.currentUser?.email || 'N/A';
           const now = new Date().toISOString();
-          for (let i = 0; i < formData.installments; i++) {
-            if (currentMonth > 12) { currentMonth = 1; currentYear++; }
-            const monthStr = `${currentYear}-${String(currentMonth).padStart(2, '0')}`;
-            const dueDate = `${currentYear}-${String(currentMonth).padStart(2, '0')}-${String(formData.dueDay).padStart(2, '0')}`;
-            
+          for (const monthStr of normalMonths) {
+            const dueDate = buildDueDate(monthStr, formData.dueDay);
             const instRef = doc(collection(db, 'installments'));
             batch.set(instRef, {
               participantId: docRef.id,
@@ -383,8 +741,6 @@ const Participantes: React.FC = () => {
               paidAt: formData.isPaid ? now : null,
               timestamp: Date.now()
             });
-            
-            currentMonth++;
           }
           await batch.commit();
         }
@@ -392,7 +748,24 @@ const Participantes: React.FC = () => {
       
       setShowForm(false);
       setEditingId(null);
-      setFormData({ name: '', rg: '', phone: '', birthDate: '1990-01-01', transport: 'Carro', installments: 1, dueDay: 10, observation: '', isPaid: false, startMonth: new Date().toISOString().substring(0, 7), dependents: [] });
+      setFormData({
+        name: '',
+        rg: '',
+        phone: '',
+        birthDate: '1990-01-01',
+        transport: 'Carro',
+        installments: getMaxInstallments(),
+        installmentMode: 'monthly',
+        customMonths: getSemesterPresetMonths(getDefaultStartMonth(), 7),
+        dueDay: 10,
+        observation: '',
+        isPaid: false,
+        startMonth: getDefaultStartMonth(),
+        recalcStartMonth: getDefaultStartMonth(),
+        recalcInstallments: 1,
+        recalcCustomMonths: getSemesterPresetMonths(getDefaultStartMonth(), 7),
+        dependents: []
+      });
     } catch (error) {
       handleFirestoreError(error, editingId ? OperationType.UPDATE : OperationType.CREATE, 'participants');
     }
@@ -834,7 +1207,7 @@ const Participantes: React.FC = () => {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10);
       doc.text(formatDate(inst.dueDate), padding + 10, currentY + 48);
-      const baseVal = (p.totalValue || 0) / (p.installments || 1);
+      const baseVal = inst.amount || ((p.totalValue || 0) / (p.installments || 1));
       const remainingVal = inst.amount - (inst.paidAmount || 0);
       const valText = inst.paidAmount && inst.paidAmount > 0 
         ? `${formatCurrency(baseVal)} (A Pagar: ${formatCurrency(remainingVal)})`
@@ -892,14 +1265,42 @@ const Participantes: React.FC = () => {
     setEditingId(p.id);
     
     // Find earliest installment month to preserve original timeline
-    const pInsts = allInstallments.filter(i => i.participantId === p.id);
+    const pInsts = allInstallments
+      .filter(i => i.participantId === p.id)
+      .sort((a, b) => a.month.localeCompare(b.month));
+    const currentMonthStr = getDefaultStartMonth();
+    const remainingMonthsFromToday = getRemainingMonthsToDeadline();
     let originalStartMonth = '';
     if (pInsts.length > 0) {
-      const sorted = [...pInsts].sort((a, b) => a.month.localeCompare(b.month));
-      originalStartMonth = sorted[0].month;
+      originalStartMonth = pInsts[0].month;
     } else {
-      originalStartMonth = new Date().toISOString().substring(0, 7);
+      originalStartMonth = currentMonthStr;
     }
+
+    const maxInstForStart = Math.min(getMaxInstallments(originalStartMonth), remainingMonthsFromToday);
+
+    const paidOrPartial = pInsts.filter(i => i.isPaid || (i.paidAmount || 0) > 0);
+    const unpaid = pInsts.filter(i => !i.isPaid && !((i.paidAmount || 0) > 0));
+    let recalcMinMonth = currentMonthStr;
+    if (paidOrPartial.length > 0) {
+      const lastPaidMonth = paidOrPartial[paidOrPartial.length - 1].month;
+      const nextAfterPaid = incrementMonth(lastPaidMonth);
+      recalcMinMonth = nextAfterPaid > currentMonthStr ? nextAfterPaid : currentMonthStr;
+    }
+    const defaultRecalcStart = unpaid.length > 0
+      ? clampMonthToDeadline(unpaid[0].month, recalcMinMonth)
+      : clampMonthToDeadline(currentMonthStr > recalcMinMonth ? currentMonthStr : recalcMinMonth, recalcMinMonth);
+    const maxRecalcInst = Math.min(getMaxInstallments(defaultRecalcStart), remainingMonthsFromToday);
+
+    const allMonths = pInsts.map(i => i.month);
+    const unpaidMonths = unpaid.map(i => i.month);
+    const hasCustomPattern =
+      p.installmentMode === 'custom' ||
+      !areMonthsConsecutive(allMonths) ||
+      (paidOrPartial.length > 0 && unpaidMonths.length > 0 && (!areMonthsConsecutive(unpaidMonths) || unpaidMonths[0] > recalcMinMonth));
+
+    const validNormalCustom = allMonths.filter(m => m <= MAX_DEADLINE_MONTH);
+    const validRecalcCustom = unpaidMonths.filter(m => m >= recalcMinMonth && m <= MAX_DEADLINE_MONTH);
 
     setFormData({
       name: p.name,
@@ -907,11 +1308,16 @@ const Participantes: React.FC = () => {
       phone: p.phone || '',
       birthDate: p.birthDate,
       transport: p.transport,
-      installments: p.installments || 1,
+      installments: Math.min(p.installments || 1, maxInstForStart),
+      installmentMode: hasCustomPattern ? 'custom' : 'monthly',
+      customMonths: validNormalCustom.length > 0 ? validNormalCustom : getSemesterPresetMonths(currentMonthStr, 7),
       dueDay: p.dueDay || 10,
       observation: p.observation || '',
       isPaid: p.isPaid,
       startMonth: originalStartMonth,
+      recalcStartMonth: defaultRecalcStart,
+      recalcInstallments: Math.min(Math.max(1, unpaid.length || 1), maxRecalcInst),
+      recalcCustomMonths: validRecalcCustom.length > 0 ? validRecalcCustom : getSemesterPresetMonths(recalcMinMonth, 7),
       dependents: p.dependents || []
     });
     setShowForm(true);
@@ -932,16 +1338,16 @@ const Participantes: React.FC = () => {
   };
 
   const getInstallmentStatus = (inst: Installment) => {
-    if (inst.isPaid) return { label: 'Pago', class: 'bg-green-500/10 text-green-400 border-green-500/20' };
+    if (inst.isPaid) return { label: 'Pago', class: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70' };
     
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const dueDate = new Date(inst.dueDate + 'T12:00:00'); // Add time to avoid timezone shifts
+    const dueDate = new Date((inst.dueDate || `${inst.month}-10`) + 'T12:00:00');
     
     if (dueDate < today) {
-      return { label: 'Em Atraso', class: 'bg-red-500/10 text-red-500 border-red-500/20' };
+      return { label: 'Em Atraso', class: 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/70' };
     }
-    return { label: 'Em Dia', class: 'bg-blue-500/10 text-blue-400 border-blue-500/20' };
+    return { label: 'Em Dia', class: 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800/70' };
   };
 
   const normalizeText = (text: string): string => {
@@ -954,21 +1360,24 @@ const Participantes: React.FC = () => {
   };
 
   const filteredParticipants = allParticipants.filter(p => {
+    const isExempt = !p.totalValue || p.totalValue === 0;
+    const isOverdue = !isExempt && !p.isPaid && getParticipantOverdue(p.id);
+
+    if (statusFilter === 'exempt' && !isExempt) return false;
+    if (statusFilter === 'paid' && (isExempt || !p.isPaid)) return false;
+    if (statusFilter === 'overdue' && !isOverdue) return false;
+    if (statusFilter === 'ontrack' && (isExempt || p.isPaid || isOverdue)) return false;
+
     const searchNormalized = normalizeText(searchTerm);
     if (!searchNormalized) return true;
 
-    // Split search query into individual words to allow multi-word searches in any order
     const searchWords = searchNormalized.split(/\s+/).filter(Boolean);
     if (searchWords.length === 0) return true;
 
-    // Determine status for intelligent status filtering
-    const isOverdue = getParticipantOverdue(p.id);
-    const statusLabel = (!p.totalValue || p.totalValue === 0) ? 'isento' : p.isPaid ? 'liquidado pago' : isOverdue ? 'em atraso atrasado pendente' : 'em dia';
+    const statusLabel = isExempt ? 'isento' : p.isPaid ? 'liquidado pago' : isOverdue ? 'em atraso atrasado pendente' : 'em dia';
 
-    // Construct a comprehensive searchable string for this participant
     let searchableText = `${p.name} ${p.rg || ''} ${p.phone || ''} ${p.phone ? p.phone.replace(/\D/g, '') : ''} ${p.transport || ''} ${p.paymentType || ''} ${p.observation || ''} ${statusLabel}`;
 
-    // Add dependents info
     if (p.dependents && p.dependents.length > 0) {
       p.dependents.forEach(dep => {
         searchableText += ` ${dep.name} ${dep.rg || ''} ${dep.relationship || ''} ${dep.paymentType || ''}`;
@@ -977,7 +1386,6 @@ const Participantes: React.FC = () => {
 
     const normalizedSearchableText = normalizeText(searchableText);
 
-    // Verify if all words from the search query are present in the searchable text
     return searchWords.every(word => normalizedSearchableText.includes(word));
   });
 
@@ -1167,23 +1575,34 @@ const Participantes: React.FC = () => {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-screen bg-black">
-        <div className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
+      <div className="space-y-6 animate-pulse">
+        <div className="h-24 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800" />
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          {[...Array(4)].map((_, i) => (
+            <div key={i} className="h-28 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800" />
+          ))}
+        </div>
+        <div className="h-20 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800" />
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-8 h-96 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800" />
+          <div className="lg:col-span-4 h-96 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800" />
+        </div>
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-screen bg-black p-4 text-center">
-        <div className="w-16 h-16 bg-red-950 text-red-400 rounded-full flex items-center justify-center mb-6">
-          <AlertCircle size={32} />
+      <div className="flex flex-col items-center justify-center min-h-[60vh] p-6 text-center bg-white dark:bg-slate-900 rounded-2xl border border-rose-200 dark:border-rose-800/70">
+        <div className="w-14 h-14 bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 rounded-2xl flex items-center justify-center mb-4 border border-rose-200 dark:border-rose-800/70">
+          <AlertTriangle size={28} />
         </div>
-        <h2 className="text-xl font-bold text-white mb-2">Erro de Conexão</h2>
-        <p className="text-slate-400 max-w-md mb-6">{error}</p>
-        <button 
+        <h2 className="text-xl font-bold text-slate-900 dark:text-slate-50 mb-2">Erro de Conexão</h2>
+        <p className="text-slate-600 dark:text-slate-300 max-w-md mb-6 text-sm">{error}</p>
+        <button
+          type="button"
           onClick={() => window.location.reload()}
-          className="bg-slate-800 hover:bg-slate-700 text-white px-6 py-2 rounded-xl transition-colors"
+          className="bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white font-semibold px-6 py-2.5 rounded-xl transition-colors cursor-pointer"
         >
           Tentar Novamente
         </button>
@@ -1191,131 +1610,206 @@ const Participantes: React.FC = () => {
     );
   }
 
+  const openNewParticipantForm = () => {
+    const startDefault = getDefaultStartMonth();
+    setEditingId(null);
+    setFormData({
+      name: '',
+      rg: '',
+      phone: '',
+      birthDate: '1990-01-01',
+      transport: 'Carro',
+      installments: getMaxInstallments(),
+      installmentMode: 'monthly',
+      customMonths: getSemesterPresetMonths(startDefault, 7),
+      dueDay: 10,
+      observation: '',
+      isPaid: false,
+      startMonth: startDefault,
+      recalcStartMonth: startDefault,
+      recalcInstallments: 1,
+      recalcCustomMonths: getSemesterPresetMonths(startDefault, 7),
+      dependents: []
+    });
+    setShowForm(true);
+  };
+
   return (
-    <div className="space-y-6 sm:space-y-8 pb-32 max-w-7xl mx-auto px-4 sm:px-6">
-      {/* Intelligence Header */}
-      <header className="py-4 sm:py-8 flex flex-col md:flex-row justify-between items-start md:items-center gap-4 sm:gap-6">
-        <div className="w-full">
-          <div className="flex items-center gap-3 mb-1">
-            <div className="w-10 h-10 rounded-2xl bg-indigo-600 flex items-center justify-center shadow-lg shadow-indigo-900/20 shrink-0">
-              <Users className="text-white" size={24} />
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tighter uppercase">Acampers</h1>
+    <div className="space-y-6">
+      {/* Executive Page Header */}
+      <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none flex flex-col lg:flex-row justify-between items-start lg:items-center gap-5">
+        <div className="flex items-start sm:items-center gap-4">
+          <div className="w-12 h-12 rounded-2xl bg-slate-900 dark:bg-slate-800 border border-transparent dark:border-slate-700 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <Users size={22} className="text-blue-400" />
           </div>
-          <p className="text-[10px] sm:text-sm font-bold text-slate-400 ml-1 uppercase tracking-widest">Base de Dados</p>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-slate-50 tracking-tight">
+                Acampers & Base de Dados
+              </h1>
+              <span className="text-xs font-semibold text-slate-400 dark:text-slate-500">
+                · Acampa 2028
+              </span>
+            </div>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
+              Gestão de titulares, dependentes, plano de parcelas, cobrança e emissão de carnês e recibos.
+            </p>
+          </div>
         </div>
-        
-        <div className="flex items-center gap-2 sm:gap-3 w-full md:w-auto">
-          <div className="flex items-center gap-1 bg-slate-900/50 p-1 rounded-2xl border border-slate-800 backdrop-blur-md flex-1 sm:flex-none justify-center">
-            <button 
+
+        <div className="w-full lg:w-auto flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-800/70 border border-slate-200/90 dark:border-slate-700/80 rounded-xl p-1 flex-1 sm:flex-none justify-center">
+            <button
+              type="button"
               onClick={handleExportExcel}
-              className="p-2.5 sm:p-3 text-emerald-400 hover:bg-emerald-500/10 rounded-xl transition-all"
+              className="min-h-[38px] px-3 py-1.5 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 rounded-lg transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
               title="Exportar Excel"
             >
-              <FileSpreadsheet size={18} />
+              <FileSpreadsheet size={16} />
+              <span>Excel</span>
             </button>
-            <button 
+            <button
+              type="button"
               onClick={handleExportPDF}
-              className="p-2.5 sm:p-3 text-rose-400 hover:bg-rose-500/10 rounded-xl transition-all"
+              className="min-h-[38px] px-3 py-1.5 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/60 rounded-lg transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
               title="Exportar PDF"
             >
-              <FileText size={18} />
+              <FileText size={16} />
+              <span>PDF</span>
             </button>
-            <button 
+            <button
+              type="button"
               onClick={handlePrintContract}
-              className="p-2.5 sm:p-3 text-blue-400 hover:bg-blue-500/10 rounded-xl transition-all"
+              className="min-h-[38px] px-3 py-1.5 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 rounded-lg transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
               title="Contrato de Condições"
             >
-              <FileSignature size={18} />
+              <FileSignature size={16} />
+              <span>Contrato</span>
             </button>
           </div>
-        </div>
-      </header>
 
-      {/* Intelligence Search & Filters */}
-      <div className="py-3 bg-black md:bg-transparent -mx-4 px-4 md:mx-0 md:px-0">
-        <div className="relative group w-full lg:max-w-2xl">
-          <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
-            <Search className="text-slate-500 group-focus-within:text-indigo-400 transition-colors" size={18} />
+          <button
+            type="button"
+            onClick={openNewParticipantForm}
+            className="w-full sm:w-auto min-h-[42px] bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white px-4 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-sm cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <Plus size={16} />
+            Novo Acamper
+          </button>
+        </div>
+      </section>
+
+      {/* Search & Filter Toolbar */}
+      <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none space-y-3.5">
+        <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+          <div className="relative flex-1 max-w-2xl">
+            <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none">
+              <Search className="text-slate-400 dark:text-slate-500" size={17} />
+            </div>
+            <input
+              type="text"
+              placeholder="Pesquisar por nome, RG, telefone, transporte, status ou dependente..."
+              value={searchTerm}
+              onChange={e => setSearchTerm(e.target.value)}
+              className="w-full min-h-[42px] bg-slate-50 dark:bg-slate-950 focus:bg-white dark:focus:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 pl-10 pr-10 py-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 transition-colors placeholder:text-slate-400 dark:placeholder:text-slate-500 text-sm font-medium"
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                title="Limpar pesquisa"
+              >
+                <XCircle size={17} />
+              </button>
+            )}
           </div>
-          <input 
-            type="text" 
-            placeholder="Pesquisar por nome, RG, telefone ou dependente..."
-            value={searchTerm}
-            onChange={e => setSearchTerm(e.target.value)}
-            className="w-full bg-slate-900 border border-slate-800 text-white pl-11 pr-12 py-3.5 sm:py-4 rounded-2xl md:rounded-[24px] focus:ring-2 focus:ring-indigo-500/50 outline-none transition-all placeholder:text-slate-600 font-bold text-sm sm:text-base"
-          />
-          {searchTerm && (
+
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+            Exibindo <span className="font-mono font-bold text-slate-900 dark:text-slate-100">{filteredParticipants.length}</span> de{' '}
+            <span className="font-mono font-bold text-slate-900 dark:text-slate-100">{allParticipants.length}</span> titulares
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            { id: 'all' as const, label: 'Todos', count: summaryStats.totalTitulares },
+            { id: 'overdue' as const, label: 'Em Atraso', count: summaryStats.overdueCount },
+            { id: 'ontrack' as const, label: 'Em Dia', count: summaryStats.onTrackCount },
+            { id: 'paid' as const, label: 'Quitados', count: summaryStats.paidCount },
+            { id: 'exempt' as const, label: 'Isentos', count: summaryStats.exemptCount },
+          ].map(tab => (
             <button
-              onClick={() => setSearchTerm('')}
-              className="absolute inset-y-0 right-0 pr-4 flex items-center text-slate-500 hover:text-red-400 transition-colors"
-              title="Limpar pesquisa"
+              key={tab.id}
+              type="button"
+              onClick={() => setStatusFilter(tab.id)}
+              className={cn(
+                "px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer border whitespace-nowrap shrink-0 tabular-nums",
+                statusFilter === tab.id
+                  ? "bg-slate-900 text-white border-slate-900 dark:bg-blue-600 dark:border-blue-600"
+                  : "bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+              )}
             >
-              <XCircle size={18} />
+              {tab.label} ({tab.count})
             </button>
-          )}
+          ))}
         </div>
-      </div>
+      </section>
 
-      <div className="space-y-4">
-        <div className="flex items-center justify-between px-2">
-          <h2 className="text-lg font-black text-white uppercase tracking-tighter flex items-center gap-2">
-            <Info size={18} className="text-indigo-400" />
-            Lista de Titulares
-          </h2>
-        </div>
-      </div>
-
+      {/* Modal Form: Novo / Editar Acamper */}
       <AnimatePresence>
         {showForm && (
-          <div className="fixed inset-0 z-[60] flex items-end md:items-center justify-center p-0 md:p-6 bg-black/80 backdrop-blur-md">
-            <motion.div 
-              initial={{ opacity: 0, y: 100 }}
+          <div className="fixed inset-0 z-[60] flex items-end md:items-center justify-center p-0 md:p-6 bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-xs">
+            <motion.div
+              initial={{ opacity: 0, y: 40 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 100 }}
-              className="w-full max-w-4xl bg-slate-900 md:rounded-[40px] rounded-t-[40px] border border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+              exit={{ opacity: 0, y: 40 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              className="w-full max-w-4xl bg-white dark:bg-slate-900 md:rounded-2xl rounded-t-2xl border border-slate-200 dark:border-slate-800 shadow-2xl dark:shadow-black/60 overflow-hidden flex flex-col max-h-[90vh]"
             >
               {/* Form Header */}
-              <div className="p-4 sm:p-8 border-b border-slate-800 flex justify-between items-center bg-slate-900/50">
-                <div className="flex items-center gap-3 sm:gap-4">
-                  <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-indigo-600 flex items-center justify-center shadow-lg shadow-indigo-900/20">
-                    {editingId ? <Edit3 className="text-white" size={20} /> : <Plus className="text-white" size={20} />}
+              <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center bg-slate-50/80 dark:bg-slate-900/95">
+                <div className="flex items-center gap-3.5">
+                  <div className="w-10 h-10 rounded-xl bg-slate-900 dark:bg-slate-800 border border-transparent dark:border-slate-700 text-white flex items-center justify-center shrink-0">
+                    {editingId ? <Edit3 className="text-blue-400" size={18} /> : <Plus className="text-blue-400" size={18} />}
                   </div>
                   <div>
-                    <h2 className="text-xl sm:text-2xl font-black text-white uppercase tracking-tighter">
-                      {editingId ? 'Editar' : 'Novo Acamper'}
+                    <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-slate-50 tracking-tight">
+                      {editingId ? 'Editar Acamper' : 'Novo Acamper'}
                     </h2>
-                    <p className="text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-widest leading-none mt-0.5">Preencha os dados com atenção</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Preencha os dados cadastrais, dependentes e planejamento financeiro</p>
                   </div>
                 </div>
-                <button 
+                <button
+                  type="button"
                   onClick={() => { setShowForm(false); setEditingId(null); }}
-                  className="p-2 sm:p-3 bg-slate-800 hover:bg-rose-500/10 text-slate-400 hover:text-rose-500 rounded-xl sm:rounded-2xl transition-all"
+                  className="p-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-rose-50 dark:hover:bg-rose-950/60 hover:border-rose-200 dark:hover:border-rose-800/70 text-slate-500 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 rounded-xl transition-colors cursor-pointer"
+                  aria-label="Fechar formulário"
                 >
-                  <XCircle size={20} />
+                  <X size={18} />
                 </button>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-5 sm:p-8 custom-scrollbar space-y-8 sm:space-y-10">
+              <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
                 <form onSubmit={handleAddParticipant} id="participant-form">
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 sm:gap-10">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 sm:gap-8">
                     {/* Primary Info */}
-                    <div className="space-y-6 sm:space-y-8">
-                      <div className="space-y-5 sm:space-y-6">
-                        <div className="flex items-center gap-2 mb-2 sm:mb-4">
-                          <User size={14} className="text-indigo-400" />
-                          <h3 className="text-[10px] sm:text-xs font-black text-white uppercase tracking-widest">Informações do Titular</h3>
+                    <div className="space-y-6">
+                      <div className="space-y-4">
+                        <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                          <User size={15} className="text-blue-600 dark:text-blue-400" />
+                          <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">Informações do Titular</h3>
                         </div>
-                        
-                        <div className="space-y-1">
-                          <label className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Nome Completo</label>
-                          <input 
-                            type="text" 
+
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Nome Completo *</label>
+                          <input
+                            type="text"
                             required
                             value={formData.name}
-                            onChange={e => setFormData({...formData, name: e.target.value})}
+                            onChange={e => setFormData({ ...formData, name: e.target.value })}
                             list="members-list"
-                            className="w-full bg-slate-800 border border-slate-700 text-white p-3.5 sm:p-4 rounded-xl sm:rounded-2xl focus:ring-2 focus:ring-indigo-500/50 outline-none transition-all font-bold placeholder:text-slate-600 text-sm"
+                            className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 px-3 py-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 font-semibold placeholder:text-slate-400 dark:placeholder:text-slate-500 text-sm"
                             placeholder="Nome Completo"
                           />
                           <datalist id="members-list">
@@ -1329,65 +1823,63 @@ const Participantes: React.FC = () => {
                           </datalist>
                         </div>
 
-                        <div className="grid grid-cols-2 gap-3 sm:gap-4">
-                          <div className="space-y-1">
-                            <label className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">RG ou RN (Reg. Nacional)</label>
-                            <input 
-                              type="text" 
+                        <div className="grid grid-cols-2 gap-3.5">
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">RG ou RN</label>
+                            <input
+                              type="text"
                               value={formData.rg}
-                              onChange={e => setFormData({...formData, rg: maskRG(e.target.value)})}
-                              className="w-full bg-slate-800 border border-slate-700 text-white p-3.5 sm:p-4 rounded-xl sm:rounded-2xl outline-none font-bold placeholder:text-slate-600 text-sm"
+                              onChange={e => setFormData({ ...formData, rg: maskRG(e.target.value) })}
+                              className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 px-3 py-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 font-semibold placeholder:text-slate-400 dark:placeholder:text-slate-500 text-sm"
                               placeholder="RG ou Registro Nacional"
                             />
                           </div>
-                          <div className="space-y-1">
-                            <label className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">WhatsApp</label>
-                            <input 
-                              type="text" 
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">WhatsApp</label>
+                            <input
+                              type="text"
                               value={formData.phone}
-                              onChange={e => setFormData({...formData, phone: maskPhone(e.target.value)})}
-                              className="w-full bg-slate-800 border border-slate-700 text-white p-3.5 sm:p-4 rounded-xl sm:rounded-2xl outline-none font-bold placeholder:text-slate-600 text-sm"
+                              onChange={e => setFormData({ ...formData, phone: maskPhone(e.target.value) })}
+                              className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 px-3 py-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 font-semibold placeholder:text-slate-400 dark:placeholder:text-slate-500 text-sm"
                               placeholder="(00) 00000-0000"
                             />
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-2 gap-3 sm:gap-4">
-                          <div className="space-y-1">
-                            <label className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Nascimento</label>
-                            <input 
-                              type="date" 
+                        <div className="grid grid-cols-2 gap-3.5">
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Nascimento *</label>
+                            <input
+                              type="date"
                               required
                               value={formData.birthDate}
-                              onChange={e => setFormData({...formData, birthDate: e.target.value})}
-                              className="w-full bg-slate-800 border border-slate-700 text-white p-3.5 sm:p-4 rounded-xl sm:rounded-2xl outline-none font-bold appearance-none text-sm"
+                              onChange={e => setFormData({ ...formData, birthDate: e.target.value })}
+                              className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 px-3 py-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 font-semibold text-sm"
                             />
                             {formData.birthDate && (
-                              <div className="flex items-center gap-1.5 mt-1 ml-1">
-                                <div className={cn(
-                                  "w-1.5 h-1.5 rounded-full",
-                                  getPaymentType(calculateAgeAtCamp(formData.birthDate)) === 'Inteira' ? "bg-indigo-400" : "bg-emerald-400"
-                                )} />
-                                <span className={cn(
-                                  "text-[8px] font-black uppercase tracking-wider",
-                                  getPaymentType(calculateAgeAtCamp(formData.birthDate)) === 'Inteira' ? "text-indigo-400" : "text-emerald-400"
-                                )}>
-                                  Categoria {getPaymentType(calculateAgeAtCamp(formData.birthDate))}
-                                </span>
-                              </div>
+                              <p className={cn(
+                                "text-[11px] font-semibold mt-1",
+                                getPaymentType(calculateAgeAtCamp(formData.birthDate)) === 'Inteira'
+                                  ? "text-blue-700 dark:text-blue-400"
+                                  : "text-emerald-700 dark:text-emerald-400"
+                              )}>
+                                Categoria {getPaymentType(calculateAgeAtCamp(formData.birthDate))} ({calculateAgeAtCamp(formData.birthDate)} anos em 2028)
+                              </p>
                             )}
                           </div>
-                          <div className="space-y-1">
-                            <label className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Transporte</label>
-                            <div className="flex bg-slate-800 p-1 rounded-xl sm:rounded-2xl border border-slate-700">
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Transporte</label>
+                            <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 min-h-[42px]">
                               {['Carro', 'Ônibus'].map((t) => (
                                 <button
                                   key={t}
                                   type="button"
-                                  onClick={() => setFormData({...formData, transport: t as any})}
+                                  onClick={() => setFormData({ ...formData, transport: t as 'Carro' | 'Ônibus' })}
                                   className={cn(
-                                    "flex-1 py-2 sm:py-3 px-2 sm:px-4 rounded-lg sm:rounded-xl text-[9px] sm:text-[10px] font-black uppercase transition-all",
-                                    formData.transport === t ? "bg-indigo-600 text-white shadow-lg" : "text-slate-500 hover:text-slate-300"
+                                    "flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer",
+                                    formData.transport === t
+                                      ? "bg-slate-900 dark:bg-blue-600 text-white shadow-xs"
+                                      : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100"
                                   )}
                                 >
                                   {t}
@@ -1398,188 +1890,509 @@ const Participantes: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="space-y-5 sm:space-y-6 pt-2 sm:pt-4">
-                         <div className="flex items-center justify-between mb-2 sm:mb-4">
-                            <div className="flex items-center gap-2">
-                              <Users size={14} className="text-purple-400" />
-                              <h3 className="text-[10px] sm:text-xs font-black text-white uppercase tracking-widest">Dependentes</h3>
-                            </div>
-                            <button 
-                              type="button"
-                              onClick={handleAddDependent}
-                              className="text-[8px] sm:text-[10px] font-black text-indigo-400 bg-indigo-500/10 px-2 sm:px-3 py-1 sm:py-1.5 rounded-lg border border-indigo-500/20 hover:bg-indigo-500/20 transition-all uppercase tracking-widest"
-                            >
-                              + Adicionar
-                            </button>
-                         </div>
-                         
-                         <div className="space-y-3 sm:space-y-4">
-                           {formData.dependents.map((dep) => (
-                             <div key={dep.id} className="bg-black/20 p-4 sm:p-5 rounded-2xl sm:rounded-3xl border border-slate-800 relative group/dep">
-                               <button 
-                                 type="button"
-                                 onClick={() => setDeleteDependentModal({id: dep.id, name: dep.name})}
-                                 className="absolute -top-1.5 -right-1.5 p-1.5 bg-rose-500 text-white rounded-full shadow-lg sm:opacity-0 group-hover/dep:opacity-100 transition-all active:scale-90 z-10"
+                      {/* Dependentes */}
+                      <div className="space-y-3.5 pt-2">
+                        <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
+                          <div className="flex items-center gap-2">
+                            <Users size={15} className="text-blue-600 dark:text-blue-400" />
+                            <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">Dependentes</h3>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleAddDependent}
+                            className="text-xs font-semibold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 px-3 py-1.5 rounded-lg border border-blue-200/80 dark:border-blue-800/70 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors cursor-pointer"
+                          >
+                            + Adicionar
+                          </button>
+                        </div>
+
+                        <div className="space-y-3">
+                          {formData.dependents.map((dep) => (
+                            <div key={dep.id} className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl border border-slate-200 dark:border-slate-700/80 relative space-y-3">
+                              <button
+                                type="button"
+                                onClick={() => setDeleteDependentModal({ id: dep.id, name: dep.name })}
+                                className="absolute top-3 right-3 p-1.5 text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 rounded-lg transition-colors cursor-pointer"
+                                title="Remover dependente"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                              <div className="pr-8">
+                                <input
+                                  type="text"
+                                  placeholder="Nome do Dependente"
+                                  value={dep.name}
+                                  onChange={e => updateDependent(dep.id, 'name', e.target.value)}
+                                  className="w-full min-h-[38px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 px-3 py-1.5 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 font-semibold text-xs placeholder:text-slate-400 dark:placeholder:text-slate-500"
+                                />
+                              </div>
+                              <div className="grid grid-cols-2 gap-2.5">
+                                <div>
+                                  <input
+                                    type="date"
+                                    value={dep.birthDate}
+                                    onChange={e => updateDependent(dep.id, 'birthDate', e.target.value)}
+                                    className="w-full min-h-[38px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 px-2.5 py-1.5 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 font-semibold text-xs"
+                                  />
+                                  {dep.birthDate && (
+                                    <span className={cn(
+                                      "block text-[10px] font-semibold mt-1",
+                                      getPaymentType(calculateAgeAtCamp(dep.birthDate)) === 'Inteira' ? "text-blue-700 dark:text-blue-400" :
+                                      getPaymentType(calculateAgeAtCamp(dep.birthDate)) === 'Meia' ? "text-emerald-700 dark:text-emerald-400" :
+                                      "text-slate-500 dark:text-slate-400"
+                                    )}>
+                                      {getPaymentType(calculateAgeAtCamp(dep.birthDate))}
+                                    </span>
+                                  )}
+                                </div>
+                                <select
+                                  value={dep.relationship}
+                                  onChange={e => updateDependent(dep.id, 'relationship', e.target.value)}
+                                  className="w-full min-h-[38px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 px-2.5 py-1.5 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 font-semibold text-xs cursor-pointer"
                                 >
-                                 <Trash2 size={10} />
-                               </button>
-                               <div className="space-y-3 sm:space-y-4">
-                                 <input 
-                                   type="text" 
-                                   placeholder="Nome do Dependente"
-                                   value={dep.name}
-                                   onChange={e => updateDependent(dep.id, 'name', e.target.value)}
-                                   className="w-full bg-slate-900/50 border border-slate-800 text-white p-2.5 sm:p-3 rounded-lg sm:rounded-xl outline-none font-bold text-xs"
-                                 />
-                                 <div className="grid grid-cols-2 gap-2 sm:gap-3">
-                                   <div className="flex flex-col gap-1">
-                                     <input 
-                                       type="date" 
-                                       value={dep.birthDate}
-                                       onChange={e => updateDependent(dep.id, 'birthDate', e.target.value)}
-                                       className="bg-slate-900/50 border border-slate-800 text-white p-2.5 sm:p-3 rounded-lg sm:rounded-xl outline-none font-bold text-[10px]"
-                                     />
-                                     {dep.birthDate && (
-                                       <span className={cn(
-                                         "text-[8px] font-black uppercase ml-1",
-                                         getPaymentType(calculateAgeAtCamp(dep.birthDate)) === 'Inteira' ? "text-indigo-400" : 
-                                         getPaymentType(calculateAgeAtCamp(dep.birthDate)) === 'Meia' ? "text-emerald-400" : 
-                                         "text-slate-500"
-                                       )}>
-                                         {getPaymentType(calculateAgeAtCamp(dep.birthDate))}
-                                       </span>
-                                     )}
-                                   </div>
-                                   <select 
-                                     value={dep.relationship}
-                                     onChange={e => updateDependent(dep.id, 'relationship', e.target.value)}
-                                     className="bg-slate-900/50 border border-slate-800 text-slate-300 p-2.5 sm:p-3 rounded-lg sm:rounded-xl outline-none font-bold text-[10px]"
-                                   >
-                                     <option value="Cônjuge">Cônjuge</option>
-                                     <option value="Filho(a)">Filho(a)</option>
-                                     <option value="Pais">Pai / Mãe</option>
-                                     <option value="Outro">Outro</option>
-                                   </select>
-                                 </div>
-                                 <div className="space-y-1">
-                                   <div className="flex justify-between items-center ml-1">
-                                     <span className="text-[9px] font-bold text-slate-500 uppercase tracking-widest">
-                                       RG ou RN (Reg. Nacional)
-                                     </span>
-                                     {formData.transport === 'Ônibus' && (
-                                       <span className="text-[8px] font-black text-amber-400 uppercase tracking-widest animate-pulse">
-                                         * Obrigatório para Ônibus
-                                       </span>
-                                     )}
-                                   </div>
-                                   <input 
-                                     type="text" 
-                                     placeholder={formData.transport === 'Ônibus' ? "RG ou RN (Obrigatório)" : "RG ou Registro Nacional"}
-                                     value={dep.rg || ''}
-                                     onChange={e => updateDependent(dep.id, 'rg', maskRG(e.target.value))}
-                                     required={formData.transport === 'Ônibus'}
-                                     className="w-full bg-slate-900/50 border border-slate-800 text-white p-2.5 sm:p-3 rounded-lg sm:rounded-xl outline-none font-bold text-xs placeholder:text-slate-600"
-                                   />
-                                 </div>
-                               </div>
-                             </div>
-                           ))}
-                           {formData.dependents.length === 0 && (
-                             <div className="p-6 sm:p-8 border border-dashed border-slate-800 rounded-2xl sm:rounded-3xl text-center">
-                               <p className="text-[9px] sm:text-[10px] font-bold text-slate-600 uppercase tracking-widest">Sem dependentes</p>
-                             </div>
-                           )}
-                         </div>
+                                  <option value="Cônjuge">Cônjuge</option>
+                                  <option value="Filho(a)">Filho(a)</option>
+                                  <option value="Pais">Pai / Mãe</option>
+                                  <option value="Outro">Outro</option>
+                                </select>
+                              </div>
+                              <div>
+                                <div className="flex justify-between items-center mb-1">
+                                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                    RG ou RN
+                                  </span>
+                                  {formData.transport === 'Ônibus' && (
+                                    <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                                      Obrigatório para Ônibus
+                                    </span>
+                                  )}
+                                </div>
+                                <input
+                                  type="text"
+                                  placeholder={formData.transport === 'Ônibus' ? "RG ou RN (Obrigatório)" : "RG ou Registro Nacional"}
+                                  value={dep.rg || ''}
+                                  onChange={e => updateDependent(dep.id, 'rg', maskRG(e.target.value))}
+                                  required={formData.transport === 'Ônibus'}
+                                  className="w-full min-h-[38px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 px-3 py-1.5 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 font-semibold text-xs placeholder:text-slate-400 dark:placeholder:text-slate-500"
+                                />
+                              </div>
+                            </div>
+                          ))}
+                          {formData.dependents.length === 0 && (
+                            <div className="p-6 border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 rounded-xl text-center">
+                              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Nenhum dependente vinculado</p>
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </div>
 
                     {/* Financial Plan */}
-                    <div className="space-y-6 sm:space-y-8">
-                      <div className="bg-slate-800/20 p-5 sm:p-8 rounded-3xl sm:rounded-[40px] border border-slate-800/50 space-y-6 sm:space-y-8">
-                        <div className="flex items-center gap-2">
-                          <CreditCard size={14} className="text-emerald-400" />
-                          <h3 className="text-[10px] sm:text-xs font-black text-white uppercase tracking-widest">Planejamento Financeiro</h3>
-                        </div>
+                    <div className="space-y-5">
+                      {(() => {
+                        const liveTotalValue =
+                          getPaymentValue(
+                            formData.birthDate ? getPaymentType(calculateAgeAtCamp(formData.birthDate)) : 'Inteira',
+                            formData.transport
+                          ) +
+                          formData.dependents.reduce(
+                            (acc, dep) =>
+                              acc +
+                              getPaymentValue(
+                                dep.birthDate ? getPaymentType(calculateAgeAtCamp(dep.birthDate)) : 'Isento',
+                                formData.transport
+                              ),
+                            0
+                          );
 
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6">
-                          <div className="space-y-1">
-                            <label className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Parcelas</label>
-                            <select 
-                              value={formData.installments}
-                              onChange={e => setFormData({...formData, installments: Number(e.target.value)})}
-                              className="w-full bg-slate-900 border border-slate-800 text-white p-3.5 sm:p-4 rounded-xl sm:rounded-2xl outline-none font-black text-sm"
-                            >
-                              {[...Array(getMaxInstallments(formData.startMonth))].map((_, i) => (
-                                <option key={i + 1} value={i + 1}>{i + 1}x</option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="space-y-1">
-                            <label className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Vencimento</label>
-                            <select 
-                              value={formData.dueDay}
-                              onChange={e => setFormData({...formData, dueDay: Number(e.target.value)})}
-                              className="w-full bg-slate-900 border border-slate-800 text-white p-3.5 sm:p-4 rounded-xl sm:rounded-2xl outline-none font-black text-sm"
-                            >
-                              {[1, 5, 10, 15, 20, 25, 30].map(day => (
-                                <option key={day} value={day}>Dia {day}</option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="space-y-1">
-                            <label className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Mês de Início</label>
-                            <input 
-                              type="month"
-                              value={formData.startMonth}
-                              onChange={e => setFormData({...formData, startMonth: e.target.value})}
-                              className="w-full bg-slate-900 border border-slate-800 text-white p-3 sm:p-3.5 rounded-xl sm:rounded-2xl outline-none font-black text-sm"
-                            />
-                          </div>
-                        </div>
+                        const currentMonthStr = getDefaultStartMonth();
+                        const remainingMonthsFromToday = getRemainingMonthsToDeadline();
+                        const hasExistingPayments = !!(editingId && editContext?.hasPayments);
+                        const totalPaidSoFar = editContext?.totalPaid || 0;
+                        const remainingBalance = Math.max(0, liveTotalValue - totalPaidSoFar);
+                        const recalcMinMonth = editContext?.recalcMinMonth || currentMonthStr;
+                        const isRecalcStartComplete = /^\d{4}-\d{2}$/.test(formData.recalcStartMonth) && Number(formData.recalcStartMonth.slice(0, 4)) >= 2000;
+                        const effectiveRecalcStart = isRecalcStartComplete
+                          ? clampMonthToDeadline(formData.recalcStartMonth, recalcMinMonth)
+                          : (editContext?.defaultRecalcStart || recalcMinMonth);
+                        const maxRecalcOptions = Math.min(getMaxInstallments(effectiveRecalcStart), remainingMonthsFromToday);
+                        const effectiveRecalcInstallments = Math.min(
+                          Math.max(1, formData.recalcInstallments),
+                          maxRecalcOptions
+                        );
+                        const isNormalStartComplete = /^\d{4}-\d{2}$/.test(formData.startMonth) && Number(formData.startMonth.slice(0, 4)) >= 2000;
+                        const normalMinMonth = !editingId ? currentMonthStr : undefined;
+                        const effectiveNormalStart = isNormalStartComplete
+                          ? clampMonthToDeadline(formData.startMonth, normalMinMonth)
+                          : currentMonthStr;
+                        const maxNormalOptions = Math.min(getMaxInstallments(effectiveNormalStart), remainingMonthsFromToday);
+                        const effectiveNormalInstallments = Math.min(
+                          Math.max(1, formData.installments),
+                          maxNormalOptions
+                        );
 
-                        <div className="pt-5 sm:pt-6 border-t border-slate-800 space-y-4">
-                           <div className="flex justify-between items-end">
-                             <div>
-                               <p className="text-[8px] sm:text-[10px] font-black text-slate-500 uppercase tracking-widest mb-0.5 leading-normal">Investimento Total</p>
-                               <p className="text-2xl sm:text-4xl font-black text-white tracking-tight leading-tight">
-                                 {formatCurrency(
-                                   getPaymentValue(
-                                     formData.birthDate ? getPaymentType(calculateAgeAtCamp(formData.birthDate)) : 'Inteira',
-                                     formData.transport
-                                   ) + 
-                                   formData.dependents.reduce((acc, dep) => acc + getPaymentValue(
-                                     dep.birthDate ? getPaymentType(calculateAgeAtCamp(dep.birthDate)) : 'Isento',
-                                     formData.transport
-                                   ), 0)
-                                 )}
-                               </p>
-                             </div>
-                             <div className="text-right">
-                               <p className="text-[8px] sm:text-[10px] font-black text-indigo-400 uppercase tracking-widest mb-0.5 leading-normal">Parcela</p>
-                               <p className="text-lg sm:text-xl font-black text-indigo-300 leading-tight">
-                                 {formatCurrency(
-                                   (getPaymentValue(
-                                     formData.birthDate ? getPaymentType(calculateAgeAtCamp(formData.birthDate)) : 'Inteira',
-                                     formData.transport
-                                   ) + 
-                                   formData.dependents.reduce((acc, dep) => acc + getPaymentValue(
-                                     dep.birthDate ? getPaymentType(calculateAgeAtCamp(dep.birthDate)) : 'Isento',
-                                     formData.transport
-                                   ), 0)) / formData.installments
-                                 )}
-                               </p>
-                             </div>
-                           </div>
-                        </div>
-                      </div>
+                        const activeMinCustomMonth = hasExistingPayments ? recalcMinMonth : currentMonthStr;
+                        const availableCustomMonths = getAvailableMonthsRange(activeMinCustomMonth);
+                        const rawCustomMonths = hasExistingPayments ? formData.recalcCustomMonths : formData.customMonths;
+                        const selectedCustomMonths = Array.from(
+                          new Set<string>(rawCustomMonths.filter(m => availableCustomMonths.includes(m)))
+                        ).sort();
+                        const effectiveCustomCount = Math.max(1, selectedCustomMonths.length);
+                        const semesterJulPreset = getSemesterPresetMonths(activeMinCustomMonth, 7);
+                        const semesterJunPreset = getSemesterPresetMonths(activeMinCustomMonth, 6);
 
-                      <div className="space-y-3 sm:space-y-4">
-                        <label className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Observações</label>
-                        <textarea 
-                          placeholder="Notas sobre pagamento, restrições..."
+                        const activeInstallmentsCount = formData.installmentMode === 'custom'
+                          ? effectiveCustomCount
+                          : (hasExistingPayments ? effectiveRecalcInstallments : effectiveNormalInstallments);
+
+                        const updateActiveCustomMonths = (nextMonths: string[]) => {
+                          const sortedUnique = Array.from(new Set<string>(nextMonths)).sort();
+                          if (hasExistingPayments) {
+                            setFormData(prev => ({ ...prev, recalcCustomMonths: sortedUnique }));
+                          } else {
+                            setFormData(prev => ({ ...prev, customMonths: sortedUnique }));
+                          }
+                        };
+
+                        const toggleCustomMonth = (ym: string) => {
+                          if (selectedCustomMonths.includes(ym)) {
+                            if (selectedCustomMonths.length <= 1) return; // keep at least 1 installment
+                            updateActiveCustomMonths(selectedCustomMonths.filter(m => m !== ym));
+                          } else {
+                            updateActiveCustomMonths([...selectedCustomMonths, ym]);
+                          }
+                        };
+
+                        return (
+                          <div className="bg-slate-50 dark:bg-slate-800/55 p-5 rounded-2xl border border-slate-200 dark:border-slate-700/80 space-y-5">
+                            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/80 dark:border-slate-700/80">
+                              <div className="flex items-center gap-2">
+                                <CreditCard size={15} className="text-emerald-600 dark:text-emerald-400" />
+                                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">Planejamento Financeiro</h3>
+                              </div>
+                              {hasExistingPayments && (
+                                <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 px-2.5 py-0.5 rounded-lg tabular-nums">
+                                  {editContext!.paidOrPartial.length} parcela(s) paga(s)
+                                </span>
+                              )}
+                            </div>
+
+                            {hasExistingPayments && (
+                              <div className="grid grid-cols-2 gap-3 p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80">
+                                <div>
+                                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Total Já Pago</p>
+                                  <p className="text-base font-extrabold font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">{formatCurrency(totalPaidSoFar)}</p>
+                                </div>
+                                <div className="text-right">
+                                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Saldo Restante</p>
+                                  <p className="text-base font-extrabold font-mono text-amber-700 dark:text-amber-400 tabular-nums">{formatCurrency(remainingBalance)}</p>
+                                </div>
+                              </div>
+                            )}
+
+                            {(!hasExistingPayments || remainingBalance > 0.01) ? (
+                              <>
+                                <div>
+                                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">Modelo de Parcelamento</label>
+                                  <div className="grid grid-cols-2 gap-1 bg-slate-200/70 dark:bg-slate-900/90 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                                    <button
+                                      type="button"
+                                      onClick={() => setFormData(prev => ({ ...prev, installmentMode: 'monthly' }))}
+                                      className={cn(
+                                        "py-2 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer",
+                                        formData.installmentMode === 'monthly'
+                                          ? "bg-slate-900 dark:bg-blue-600 text-white shadow-xs"
+                                          : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100"
+                                      )}
+                                    >
+                                      Mensal (Consecutivo)
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const seed = selectedCustomMonths.length > 0 ? selectedCustomMonths : semesterJulPreset;
+                                        setFormData(prev => ({
+                                          ...prev,
+                                          installmentMode: 'custom',
+                                          ...(hasExistingPayments ? { recalcCustomMonths: seed } : { customMonths: seed })
+                                        }));
+                                      }}
+                                      className={cn(
+                                        "py-2 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer",
+                                        formData.installmentMode === 'custom'
+                                          ? "bg-slate-900 dark:bg-blue-600 text-white shadow-xs"
+                                          : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100"
+                                      )}
+                                    >
+                                      Semestral / Personalizado
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {formData.installmentMode === 'custom' ? (
+                                  <div className="space-y-3.5">
+                                    <div className="flex flex-wrap items-end justify-between gap-3">
+                                      <div className="space-y-1.5 flex-1 min-w-[200px]">
+                                        <span className="block text-xs font-semibold text-slate-600 dark:text-slate-300">Atalhos Semestrais</span>
+                                        <div className="flex flex-wrap gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() => updateActiveCustomMonths(semesterJulPreset)}
+                                            className={cn(
+                                              "px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer",
+                                              JSON.stringify(selectedCustomMonths) === JSON.stringify(semesterJulPreset)
+                                                ? "bg-blue-600 text-white border-blue-600"
+                                                : "bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-blue-400 hover:text-blue-700 dark:hover:text-blue-300"
+                                            )}
+                                          >
+                                            Semestral ({semesterJulPreset.map(formatShortMonthYear).join(' · ')})
+                                          </button>
+                                          {JSON.stringify(semesterJunPreset) !== JSON.stringify(semesterJulPreset) && (
+                                            <button
+                                              type="button"
+                                              onClick={() => updateActiveCustomMonths(semesterJunPreset)}
+                                              className={cn(
+                                                "px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer",
+                                                JSON.stringify(selectedCustomMonths) === JSON.stringify(semesterJunPreset)
+                                                  ? "bg-blue-600 text-white border-blue-600"
+                                                  : "bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-blue-400 hover:text-blue-700 dark:hover:text-blue-300"
+                                              )}
+                                            >
+                                              Semestral ({semesterJunPreset.map(formatShortMonthYear).join(' · ')})
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+
+                                      <div className="w-28 shrink-0">
+                                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Vencimento</label>
+                                        <select
+                                          value={formData.dueDay}
+                                          onChange={e => setFormData({ ...formData, dueDay: Number(e.target.value) })}
+                                          className="w-full min-h-[38px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 px-2.5 py-1.5 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 font-semibold text-xs cursor-pointer"
+                                        >
+                                          {[1, 5, 10, 15, 20, 25, 30].map(day => (
+                                            <option key={day} value={day}>Dia {day}</option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    </div>
+
+                                    <div>
+                                      <div className="flex items-center justify-between mb-1.5">
+                                        <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">Meses com cobrança</span>
+                                        <span className="text-[11px] font-semibold text-blue-700 dark:text-blue-400 tabular-nums">
+                                          {effectiveCustomCount}x selecionada(s)
+                                        </span>
+                                      </div>
+                                      <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+                                        {availableCustomMonths.map(ym => {
+                                          const isSelectedMonth = selectedCustomMonths.includes(ym);
+                                          return (
+                                            <button
+                                              key={ym}
+                                              type="button"
+                                              onClick={() => toggleCustomMonth(ym)}
+                                              className={cn(
+                                                "py-2 px-2 rounded-lg text-xs font-mono font-semibold border transition-colors cursor-pointer tabular-nums text-center",
+                                                isSelectedMonth
+                                                  ? "bg-slate-900 dark:bg-blue-600 text-white border-slate-900 dark:border-blue-600 shadow-xs"
+                                                  : "bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
+                                              )}
+                                            >
+                                              {formatShortMonthYear(ym)}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+
+                                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                                      Cobrança apenas em{' '}
+                                      <strong className="text-slate-800 dark:text-slate-100 font-mono">
+                                        {selectedCustomMonths.length > 0
+                                          ? selectedCustomMonths.map(formatShortMonthYear).join(', ')
+                                          : formatShortMonthYear(activeMinCustomMonth)}
+                                      </strong>{' '}
+                                      (sem gerar atraso nos meses intermediários).
+                                    </p>
+                                  </div>
+                                ) : hasExistingPayments ? (
+                                  <>
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                                      <div>
+                                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Parcelas Restantes</label>
+                                        <select
+                                          value={effectiveRecalcInstallments}
+                                          onChange={e => setFormData({ ...formData, recalcInstallments: Number(e.target.value) })}
+                                          className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 px-3 py-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 font-semibold text-sm cursor-pointer"
+                                        >
+                                          {[...Array(maxRecalcOptions)].map((_, i) => (
+                                            <option key={i + 1} value={i + 1}>{i + 1}x</option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                      <div>
+                                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Vencimento</label>
+                                        <select
+                                          value={formData.dueDay}
+                                          onChange={e => setFormData({ ...formData, dueDay: Number(e.target.value) })}
+                                          className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 px-3 py-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 font-semibold text-sm cursor-pointer"
+                                        >
+                                          {[1, 5, 10, 15, 20, 25, 30].map(day => (
+                                            <option key={day} value={day}>Dia {day}</option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                      <div>
+                                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Início (Restantes)</label>
+                                        <input
+                                          type="month"
+                                          min={recalcMinMonth}
+                                          max={MAX_DEADLINE_MONTH}
+                                          value={formData.recalcStartMonth}
+                                          onChange={e => {
+                                            const rawVal = e.target.value;
+                                            if (/^\d{4}-\d{2}$/.test(rawVal) && Number(rawVal.slice(0, 4)) >= 2000) {
+                                              const clampedStart = clampMonthToDeadline(rawVal, recalcMinMonth);
+                                              const maxInst = Math.min(getMaxInstallments(clampedStart), remainingMonthsFromToday);
+                                              setFormData(prev => ({
+                                                ...prev,
+                                                recalcStartMonth: clampedStart,
+                                                recalcInstallments: Math.min(prev.recalcInstallments, maxInst)
+                                              }));
+                                            } else {
+                                              setFormData(prev => ({
+                                                ...prev,
+                                                recalcStartMonth: rawVal
+                                              }));
+                                            }
+                                          }}
+                                          onBlur={() => {
+                                            const clamped = clampMonthToDeadline(formData.recalcStartMonth, recalcMinMonth);
+                                            const maxInst = Math.min(getMaxInstallments(clamped), remainingMonthsFromToday);
+                                            setFormData(prev => ({
+                                              ...prev,
+                                              recalcStartMonth: clamped,
+                                              recalcInstallments: Math.min(prev.recalcInstallments, maxInst)
+                                            }));
+                                          }}
+                                          className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 px-3 py-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 font-semibold text-sm"
+                                        />
+                                      </div>
+                                    </div>
+                                    <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                                      Última parcela restante em <strong className="text-blue-700 dark:text-blue-400 font-mono">{getLastInstallmentMonthLabel(effectiveRecalcStart, effectiveRecalcInstallments)}</strong> (máximo de {maxRecalcOptions}x · {remainingMonthsFromToday} meses restantes até <strong className="text-emerald-700 dark:text-emerald-400 font-mono">01/2028</strong>)
+                                    </p>
+                                  </>
+                                ) : (
+                                  <>
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                                      <div>
+                                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Parcelas</label>
+                                        <select
+                                          value={effectiveNormalInstallments}
+                                          onChange={e => setFormData({ ...formData, installments: Number(e.target.value) })}
+                                          className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 px-3 py-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 font-semibold text-sm cursor-pointer"
+                                        >
+                                          {[...Array(maxNormalOptions)].map((_, i) => (
+                                            <option key={i + 1} value={i + 1}>{i + 1}x</option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                      <div>
+                                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Vencimento</label>
+                                        <select
+                                          value={formData.dueDay}
+                                          onChange={e => setFormData({ ...formData, dueDay: Number(e.target.value) })}
+                                          className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 px-3 py-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 font-semibold text-sm cursor-pointer"
+                                        >
+                                          {[1, 5, 10, 15, 20, 25, 30].map(day => (
+                                            <option key={day} value={day}>Dia {day}</option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                      <div>
+                                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Mês de Início</label>
+                                        <input
+                                          type="month"
+                                          min={!editingId ? currentMonthStr : undefined}
+                                          max={MAX_DEADLINE_MONTH}
+                                          value={formData.startMonth}
+                                          onChange={e => {
+                                            const rawVal = e.target.value;
+                                            if (/^\d{4}-\d{2}$/.test(rawVal) && Number(rawVal.slice(0, 4)) >= 2000) {
+                                              const clampedStart = clampMonthToDeadline(rawVal, !editingId ? currentMonthStr : undefined);
+                                              const maxInst = Math.min(getMaxInstallments(clampedStart), remainingMonthsFromToday);
+                                              setFormData(prev => ({
+                                                ...prev,
+                                                startMonth: clampedStart,
+                                                installments: Math.min(prev.installments, maxInst)
+                                              }));
+                                            } else {
+                                              setFormData(prev => ({
+                                                ...prev,
+                                                startMonth: rawVal
+                                              }));
+                                            }
+                                          }}
+                                          onBlur={() => {
+                                            const clamped = clampMonthToDeadline(formData.startMonth, !editingId ? currentMonthStr : undefined);
+                                            const maxInst = Math.min(getMaxInstallments(clamped), remainingMonthsFromToday);
+                                            setFormData(prev => ({
+                                              ...prev,
+                                              startMonth: clamped,
+                                              installments: Math.min(prev.installments, maxInst)
+                                            }));
+                                          }}
+                                          className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 px-3 py-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 font-semibold text-sm"
+                                        />
+                                      </div>
+                                    </div>
+
+                                    <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                                      Última parcela em <strong className="text-blue-700 dark:text-blue-400 font-mono">{getLastInstallmentMonthLabel(effectiveNormalStart, effectiveNormalInstallments)}</strong> (máximo de {maxNormalOptions}x · {remainingMonthsFromToday} meses restantes até <strong className="text-emerald-700 dark:text-emerald-400 font-mono">01/2028</strong>)
+                                    </p>
+                                  </>
+                                )}
+                              </>
+                            ) : (
+                              <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 p-3.5 rounded-xl">
+                                O valor já pago cobre integralmente o novo investimento total. Nenhuma parcela restante será gerada.
+                              </p>
+                            )}
+
+                            <div className="pt-4 border-t border-slate-200 dark:border-slate-700/80 flex justify-between items-end gap-4">
+                              <div>
+                                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5">Investimento Total</p>
+                                <p className="text-2xl sm:text-3xl font-extrabold font-mono text-slate-900 dark:text-slate-50 tracking-tight tabular-nums">
+                                  {formatCurrency(liveTotalValue)}
+                                </p>
+                              </div>
+                              <div className="text-right">
+                                <p className="text-[11px] font-semibold text-blue-700 dark:text-blue-400 mb-0.5">
+                                  {hasExistingPayments ? 'Nova Parcela (Restante)' : 'Valor da Parcela'}
+                                </p>
+                                <p className="text-lg sm:text-xl font-extrabold font-mono text-blue-700 dark:text-blue-400 tabular-nums">
+                                  {formatCurrency(
+                                    hasExistingPayments
+                                      ? (remainingBalance > 0.01 ? remainingBalance / activeInstallmentsCount : 0)
+                                      : liveTotalValue / activeInstallmentsCount
+                                  )}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Observações</label>
+                        <textarea
+                          placeholder="Notas sobre pagamento, restrições ou detalhes do grupo familiar..."
                           value={formData.observation}
-                          onChange={e => setFormData({...formData, observation: e.target.value})}
-                          className="w-full bg-slate-800 border border-slate-700 text-white p-4 rounded-2xl sm:rounded-3xl outline-none font-bold text-xs sm:text-sm resize-none h-24 sm:h-32 focus:ring-2 focus:ring-indigo-500/50"
+                          onChange={e => setFormData({ ...formData, observation: e.target.value })}
+                          className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 p-3.5 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 font-medium text-sm resize-none h-24 sm:h-28 placeholder:text-slate-400 dark:placeholder:text-slate-500"
                         />
                       </div>
                     </div>
@@ -1588,318 +2401,363 @@ const Participantes: React.FC = () => {
               </div>
 
               {/* Action Bar */}
-              <div className="p-4 sm:p-8 bg-black/40 border-t border-slate-800 flex justify-end gap-3 sm:gap-4">
-                 <button 
+              <div className="p-4 sm:p-6 bg-slate-50 dark:bg-slate-900/95 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2.5">
+                <button
+                  type="button"
                   onClick={() => { setShowForm(false); setEditingId(null); }}
-                  className="flex-1 sm:flex-none px-4 sm:px-8 py-3 sm:py-4 rounded-xl sm:rounded-2xl text-[10px] sm:text-xs font-black text-slate-400 hover:text-white uppercase tracking-widest transition-all"
-                 >
-                   Descartar
-                 </button>
-                 <button 
+                  className="min-h-[42px] px-5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
                   type="submit"
                   form="participant-form"
-                  className="flex-2 sm:flex-none px-6 sm:px-10 py-3 sm:py-4 bg-indigo-600 hover:bg-indigo-500 text-white font-black rounded-xl sm:rounded-2xl shadow-xl shadow-indigo-900/40 uppercase tracking-widest transition-all active:scale-95 flex items-center justify-center gap-2 text-[10px] sm:text-xs"
-                 >
-                   <CheckCircle2 size={16} />
-                   <span>{editingId ? 'Salvar' : 'Concluir'}</span>
-                 </button>
+                  className="min-h-[42px] px-6 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white font-semibold rounded-xl shadow-xs transition-colors flex items-center justify-center gap-2 text-xs cursor-pointer"
+                >
+                  <CheckCircle2 size={15} />
+                  <span>{editingId ? 'Salvar Alterações' : 'Concluir Cadastro'}</span>
+                </button>
               </div>
             </motion.div>
           </div>
         )}
       </AnimatePresence>
 
-      {/* Status Legend */}
-      <div className="flex flex-wrap gap-4 mb-4 px-4 py-3 bg-slate-900/50 rounded-2xl border border-slate-800/50 w-full sm:w-fit backdrop-blur-sm">
-        <div className="flex items-center gap-2">
-          <div className="w-2 h-2 rounded-full bg-green-400 shadow-[0_0_8px_rgba(74,222,128,0.4)]" />
-          <span className="text-[10px] font-black text-slate-300 uppercase tracking-widest">Pago</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="w-2 h-2 rounded-full bg-blue-400 shadow-[0_0_8px_rgba(96,165,250,0.4)]" />
-          <span className="text-[10px] font-black text-slate-300 uppercase tracking-widest">Pendente</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="w-2 h-2 rounded-full bg-red-400 shadow-[0_0_8px_rgba(248,113,113,0.4)]" />
-          <span className="text-[10px] font-black text-slate-300 uppercase tracking-widest">Atrasado</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.4)]" />
-          <span className="text-[10px] font-black text-slate-300 uppercase tracking-widest">Isento</span>
-        </div>
-        <div className="flex-1" />
-        <div className="flex items-center gap-4">
-          <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-indigo-400" />
-            <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Inteira</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-400" />
-            <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Meia</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Grid container to hold both List and Cobrança Rápida side by side on desktop */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        
+      {/* Main Workspace: Lista de Titulares + Cobrança Rápida */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Side: Participant List */}
-        <div className="lg:col-span-2 space-y-4">
-          <div className="grid grid-cols-1 gap-4">
-          {filteredParticipants.length === 0 ? (
-            <div className="bg-slate-900/50 p-20 rounded-[32px] border border-dashed border-slate-800 text-center">
-              <User className="mx-auto text-slate-800 mb-4" size={48} />
-              <p className="text-slate-500 font-bold uppercase tracking-widest text-xs">Nenhum acamper encontrado</p>
+        <div className="lg:col-span-8 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200/70 dark:border-blue-800/70 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <Users size={18} />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-50">Lista de Titulares</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Clique em um titular para expandir parcelas, histórico e recibos</p>
+              </div>
             </div>
-          ) : (
-            filteredParticipants.map(p => {
-              const isOverdue = getParticipantOverdue(p.id);
-              const overdueInfo = getParticipantOverdueDetails(p.id);
-              const isSelected = selectedParticipantId === p.id;
-              
-              return (
-                <motion.div 
-                  layout
-                  key={p.id}
-                  className={cn(
-                    "group relative bg-slate-900 border transition-all duration-300 rounded-[32px] overflow-hidden",
-                    isSelected ? "border-indigo-500/50 shadow-2xl shadow-indigo-900/20 ring-1 ring-indigo-500/20" : "border-slate-800 hover:border-slate-700 shadow-lg"
-                  )}
-                >
-                  <div 
-                    className="p-4 sm:p-8 cursor-pointer active:bg-slate-800/50 transition-colors"
-                    onClick={() => setSelectedParticipantId(isSelected ? null : p.id)}
+          </div>
+
+          <div className="space-y-3.5">
+            {filteredParticipants.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 p-12 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-center">
+                <User className="mx-auto text-slate-300 dark:text-slate-600 mb-3" size={40} />
+                <p className="text-sm font-bold text-slate-700 dark:text-slate-200">Nenhum acamper encontrado</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Ajuste os filtros de busca ou clique em &ldquo;Novo Acamper&rdquo; para cadastrar um titular.
+                </p>
+              </div>
+            ) : (
+              filteredParticipants.map(p => {
+                const isExempt = !p.totalValue || p.totalValue === 0;
+                const isOverdue = !isExempt && !p.isPaid && getParticipantOverdue(p.id);
+                const overdueInfo = isOverdue ? getParticipantOverdueDetails(p.id) : null;
+                const isSelected = selectedParticipantId === p.id;
+                const titularCategory = p.birthDate ? getPaymentType(calculateAgeAtCamp(p.birthDate)) : (p.paymentType || 'Inteira');
+
+                return (
+                  <motion.div
+                    layout
+                    key={p.id}
+                    className={cn(
+                      "group bg-white dark:bg-slate-900 border transition-all duration-200 rounded-2xl overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none",
+                      isSelected ? "border-blue-500 ring-1 ring-blue-500/20 dark:border-blue-500/80 dark:ring-blue-500/30" : "border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700"
+                    )}
                   >
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-6">
-                      <div className="flex items-center gap-3 sm:gap-5">
-                        <div className={cn(
-                          "w-10 h-10 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl flex items-center justify-center shrink-0 shadow-lg transition-transform group-hover:scale-105",
-                          p.isPaid ? "bg-emerald-500/10 text-emerald-500 border border-emerald-500/10" : "bg-indigo-500/10 text-indigo-400 border border-indigo-500/10"
-                        )}>
-                          <User size={20} className="sm:w-7 sm:h-7" />
-                        </div>
-                        
-                        <div className="space-y-0.5 sm:space-y-1 flex-1 min-w-0">
-                          <div className="flex items-center gap-2">
-                            <h3 className="text-sm sm:text-xl font-black text-white tracking-normal leading-tight uppercase break-words">{p.name}</h3>
-                            <span className={cn(
-                              "text-[7px] sm:text-[9px] font-black uppercase px-1.5 py-0.5 sm:py-1 rounded-md sm:rounded-lg border shrink-0",
-                              p.isPaid ? "bg-emerald-500/10 text-emerald-500 border-emerald-500/20" : 
-                              isOverdue ? "bg-rose-500/10 text-rose-500 border-rose-500/20" : 
-                              "bg-blue-500/10 text-blue-400 border-blue-500/20"
-                            )}>
-                              {p.isPaid ? 'PAGO' : isOverdue ? 'ATRASO' : 'OK'}
-                            </span>
-                          </div>
-                          
-                          <div className="flex flex-wrap items-center gap-x-3 sm:gap-x-6 gap-y-0.5 sm:gap-y-2 pt-0.5 sm:pt-1">
-                            <div className="flex items-center gap-1">
-                              <IdCard size={10} className="text-slate-500 sm:w-[14px] sm:h-[14px]" />
-                              <span className="text-[9px] sm:text-[11px] font-bold text-slate-400">{p.rg}</span>
-                            </div>
-                            <div className="flex items-center gap-1">
-                              <CalendarIcon size={10} className="text-slate-500 sm:w-[14px] sm:h-[14px]" />
-                              <span className="text-[9px] sm:text-[11px] font-bold text-slate-400">{calculateAgeAtCamp(p.birthDate)}A</span>
-                            </div>
-                            {p.birthDate && (
-                              <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-800/50 border border-slate-700/50">
-                                <div className={cn(
-                                  "w-1.5 h-1.5 rounded-full",
-                                  getPaymentType(calculateAgeAtCamp(p.birthDate)) === 'Inteira' ? "bg-indigo-400" : "bg-emerald-400"
-                                )} />
-                                <span className={cn(
-                                  "text-[8px] sm:text-[9px] font-black uppercase tracking-wider",
-                                  getPaymentType(calculateAgeAtCamp(p.birthDate)) === 'Inteira' ? "text-indigo-400" : "text-emerald-400"
-                                )}>
-                                  {getPaymentType(calculateAgeAtCamp(p.birthDate))}
-                                </span>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between lg:justify-end gap-4 sm:gap-8 border-t lg:border-t-0 border-slate-800/50 pt-3 lg:pt-0">
-                        <div className="text-left lg:text-right">
-                          <p className="text-[8px] sm:text-[10px] font-black text-slate-500 uppercase tracking-widest mb-0.5 sm:mb-1 leading-normal">Total</p>
-                          <p className="text-lg sm:text-2xl font-black text-white leading-tight">{formatCurrency(p.totalValue || 0)}</p>
-                        </div>
-                        
-                        <div className="flex items-center gap-1 sm:gap-2">
-                          <button 
-                            onClick={(e) => { 
-                              e.stopPropagation(); 
-                              if (!p.phone) return;
-                              const cleanPhone = p.phone.replace(/\D/g, '');
-                              if (cleanPhone) {
-                                const finalPhone = cleanPhone.length <= 11 ? `55${cleanPhone}` : cleanPhone;
-                                const text = encodeURIComponent(`Olá ${p.name}! Tudo bem? Estamos entrando em contato sobre a sua inscrição no Acampa Central 2028.`);
-                                window.open(`https://wa.me/${finalPhone}?text=${text}`, '_blank');
-                              }
-                            }}
-                            className={cn(
-                              "p-2 sm:p-3 rounded-lg sm:rounded-2xl transition-all flex items-center justify-center",
-                              p.phone 
-                                ? "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 hover:text-emerald-300" 
-                                : "bg-slate-800 text-slate-600 cursor-not-allowed opacity-40"
-                            )}
-                            disabled={!p.phone}
-                            title={p.phone ? "Conversar no WhatsApp" : "Telefone não cadastrado"}
-                          >
-                            <svg className="w-3.5 h-3.5 sm:w-[18px] sm:h-[18px]" fill="currentColor" viewBox="0 0 24 24">
-                              <path d="M.057 24l1.687-6.163c-1.041-1.804-1.588-3.849-1.587-5.946C.062 5.248 5.308 0 11.722 0c3.107.002 6.028 1.211 8.225 3.41s3.402 5.12 3.4 8.228c-.005 6.473-5.251 11.721-11.665 11.721-2.002-.001-3.97-.514-5.711-1.493L0 24zm6.59-14.859c-.12-.268-.247-.274-.361-.278-.093-.004-.201-.004-.308-.004s-.282.04-.429.198c-.148.158-.564.55-.564 1.34s.577 1.554.657 1.662c.081.108 1.135 1.733 2.75 2.43 1.343.58 1.616.465 1.905.438.289-.026.932-.38 1.066-.748.134-.368.134-.683.094-.748-.04-.065-.148-.105-.308-.185-.16-.081-.932-.46-1.077-.512-.145-.052-.25-.081-.355.081-.105.162-.408.512-.5.617-.093.105-.185.118-.345.038-.16-.081-.676-.249-1.288-.795-.476-.424-.797-.948-.891-1.11-.093-.162-.01-.25.071-.33.073-.072.162-.19.242-.285.08-.096.108-.16.162-.268.054-.105.027-.2-.013-.281-.04-.082-.361-.871-.495-1.197z"/>
-                            </svg>
-                          </button>
-                          <button 
-                            onClick={(e) => { e.stopPropagation(); handleEditParticipant(p); }}
-                            className="p-2 sm:p-3 bg-slate-800 hover:bg-indigo-500/20 text-slate-400 hover:text-indigo-400 rounded-lg sm:rounded-2xl transition-all"
-                            title="Editar"
-                          >
-                            <Edit3 size={14} className="sm:w-[18px] sm:h-[18px]" />
-                          </button>
-                          <button 
-                            onClick={(e) => { e.stopPropagation(); setDeleteParticipantModal({id: p.id, name: p.name}); }}
-                            className="p-2 sm:p-3 bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 rounded-lg sm:rounded-2xl transition-all"
-                            title="Excluir"
-                          >
-                            <Trash2 size={14} className="sm:w-[18px] sm:h-[18px]" />
-                          </button>
+                    <div
+                      className="p-4 sm:p-5 cursor-pointer hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors"
+                      onClick={() => setSelectedParticipantId(isSelected ? null : p.id)}
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div className="flex items-start sm:items-center gap-3.5 min-w-0 flex-1">
                           <div className={cn(
-                            "p-1 sm:p-2 rounded-lg transition-transform duration-300",
-                            isSelected ? "rotate-90 text-indigo-400" : "text-slate-600"
+                            "w-11 h-11 rounded-xl flex items-center justify-center shrink-0 border",
+                            isExempt
+                              ? "bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700"
+                              : p.isPaid
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/70"
+                                : isOverdue
+                                  ? "bg-rose-50 text-rose-600 border-rose-200/80 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/70"
+                                  : "bg-blue-50 text-blue-700 border-blue-200/80 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800/70"
                           )}>
-                            <ChevronRight size={18} className="sm:w-6 sm:h-6" />
+                            <User size={20} />
+                          </div>
+
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-50 leading-snug break-words">
+                                {p.name}
+                              </h3>
+                              <span className={cn(
+                                "text-[11px] font-semibold px-2 py-0.5 rounded-md border shrink-0",
+                                isExempt
+                                  ? "bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700"
+                                  : p.isPaid
+                                    ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/70"
+                                    : isOverdue
+                                      ? "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/70"
+                                      : "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800/70"
+                              )}>
+                                {isExempt ? 'Isento' : p.isPaid ? 'Pago' : isOverdue ? 'Em Atraso' : 'Em Dia'}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                              {p.rg && (
+                                <>
+                                  <span className="font-mono tabular-nums">RG {p.rg}</span>
+                                  <span aria-hidden="true">·</span>
+                                </>
+                              )}
+                              {p.birthDate && (
+                                <>
+                                  <span className="tabular-nums">{calculateAgeAtCamp(p.birthDate)} anos em 2028</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span className={cn(
+                                    "font-semibold",
+                                    titularCategory === 'Inteira' ? "text-blue-700 dark:text-blue-400" :
+                                    titularCategory === 'Meia' ? "text-emerald-700 dark:text-emerald-400" : "text-slate-600 dark:text-slate-300"
+                                  )}>
+                                    {titularCategory}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                </>
+                              )}
+                              <span>{p.transport}</span>
+                              {p.dependents && p.dependents.length > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                                    {p.dependents.length} {p.dependents.length === 1 ? 'dependente' : 'dependentes'}
+                                  </span>
+                                </>
+                              )}
+                              {p.installmentMode === 'custom' && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-semibold text-blue-700 dark:text-blue-400">Semestral / Personalizado</span>
+                                </>
+                              )}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    </div>
 
-                    {isOverdue && overdueInfo && (
-                      <div className="mt-6 bg-rose-500/10 border border-rose-500/20 p-4 rounded-2xl flex flex-wrap items-center justify-between gap-4">
-                        <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 rounded-full bg-rose-500/20 flex items-center justify-center text-rose-500">
-                            <AlertCircle size={20} className="animate-pulse" />
+                        {(() => {
+                          const balanceInfo = participantBalancesMap[p.id] || { totalPaid: 0, remaining: isExempt || p.isPaid ? 0 : (p.totalValue || 0) };
+                          return (
+                            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 sm:gap-5 border-t sm:border-t-0 border-slate-100 dark:border-slate-800 pt-3 sm:pt-0 shrink-0">
+                              <div className="flex items-center gap-4 sm:gap-5">
+                                {!isExempt && (
+                                  <div className="text-left sm:text-right">
+                                    <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-none mb-1">Valor para Quitação</p>
+                                    <p className={cn(
+                                      "text-sm sm:text-base font-extrabold font-mono tabular-nums leading-none",
+                                      balanceInfo.remaining <= 0.01 ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"
+                                    )}>
+                                      {formatCurrency(balanceInfo.remaining)}
+                                    </p>
+                                  </div>
+                                )}
+                                <div className="text-left sm:text-right">
+                                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-none mb-1">Total</p>
+                                  <p className="text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-slate-50 tabular-nums leading-none">
+                                    {formatCurrency(p.totalValue || 0)}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center justify-end gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (!p.phone) return;
+                                    const cleanPhone = p.phone.replace(/\D/g, '');
+                                    if (cleanPhone) {
+                                      const finalPhone = cleanPhone.length <= 11 ? `55${cleanPhone}` : cleanPhone;
+                                      const text = encodeURIComponent(`Olá ${p.name}! Tudo bem? Estamos entrando em contato sobre a sua inscrição no Acampa Central 2028.`);
+                                      window.open(`https://wa.me/${finalPhone}?text=${text}`, '_blank');
+                                    }
+                                  }}
+                                  className={cn(
+                                    "p-2 rounded-xl border transition-colors flex items-center justify-center",
+                                    p.phone
+                                      ? "bg-emerald-50 hover:bg-emerald-100 border-emerald-200/80 text-emerald-700 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 dark:border-emerald-800/70 dark:text-emerald-300 cursor-pointer"
+                                      : "bg-slate-50 border-slate-200 text-slate-300 dark:bg-slate-800/60 dark:border-slate-800 dark:text-slate-600 cursor-not-allowed"
+                                  )}
+                                  disabled={!p.phone}
+                                  title={p.phone ? "Conversar no WhatsApp" : "Telefone não cadastrado"}
+                                >
+                                  <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                                    <path d="M.057 24l1.687-6.163c-1.041-1.804-1.588-3.849-1.587-5.946C.062 5.248 5.308 0 11.722 0c3.107.002 6.028 1.211 8.225 3.41s3.402 5.12 3.4 8.228c-.005 6.473-5.251 11.721-11.665 11.721-2.002-.001-3.97-.514-5.711-1.493L0 24zm6.59-14.859c-.12-.268-.247-.274-.361-.278-.093-.004-.201-.004-.308-.004s-.282.04-.429.198c-.148.158-.564.55-.564 1.34s.577 1.554.657 1.662c.081.108 1.135 1.733 2.75 2.43 1.343.58 1.616.465 1.905.438.289-.026.932-.38 1.066-.748.134-.368.134-.683.094-.748-.04-.065-.148-.105-.308-.185-.16-.081-.932-.46-1.077-.512-.145-.052-.25-.081-.355.081-.105.162-.408.512-.5.617-.093.105-.185.118-.345.038-.16-.081-.676-.249-1.288-.795-.476-.424-.797-.948-.891-1.11-.093-.162-.01-.25.071-.33.073-.072.162-.19.242-.285.08-.096.108-.16.162-.268.054-.105.027-.2-.013-.281-.04-.082-.361-.871-.495-1.197z" />
+                                  </svg>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => { e.stopPropagation(); handleEditParticipant(p); }}
+                                  className="p-2 bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 text-slate-600 hover:text-blue-700 dark:bg-slate-800/80 dark:hover:bg-blue-950/60 dark:border-slate-700 dark:hover:border-blue-800 dark:text-slate-300 dark:hover:text-blue-300 rounded-xl transition-colors cursor-pointer"
+                                  title="Editar"
+                                >
+                                  <Edit3 size={16} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => { e.stopPropagation(); setDeleteParticipantModal({ id: p.id, name: p.name }); }}
+                                  className="p-2 bg-slate-50 hover:bg-rose-50 border border-slate-200 hover:border-rose-200 text-slate-500 hover:text-rose-600 dark:bg-slate-800/80 dark:hover:bg-rose-950/60 dark:border-slate-700 dark:hover:border-rose-800 dark:text-slate-400 dark:hover:text-rose-300 rounded-xl transition-colors cursor-pointer"
+                                  title="Excluir"
+                                >
+                                  <Trash2 size={16} />
+                                </button>
+                                <div className={cn(
+                                  "p-1 rounded-lg transition-transform duration-200",
+                                  isSelected ? "rotate-90 text-blue-600 dark:text-blue-400" : "text-slate-400 dark:text-slate-500"
+                                )}>
+                                  <ChevronRight size={18} />
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </div>
+
+                      {isOverdue && overdueInfo && (
+                        <div className="mt-4 bg-rose-50/70 dark:bg-rose-950/35 border border-rose-200/90 dark:border-rose-900/70 p-3.5 rounded-xl flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3">
+                            <div className="w-8 h-8 rounded-lg bg-rose-100 dark:bg-rose-900/60 flex items-center justify-center text-rose-700 dark:text-rose-300 shrink-0">
+                              <AlertCircle size={17} />
+                            </div>
+                            <div>
+                              <p className="text-xs font-bold text-rose-800 dark:text-rose-200">Pendência em Atraso</p>
+                              <p className="text-xs text-rose-700/80 dark:text-rose-300/85 tabular-nums">
+                                {overdueInfo.count} parcela(s) vencida(s) há {overdueInfo.daysOverdue} dias
+                              </p>
+                            </div>
                           </div>
-                          <div>
-                            <p className="text-xs font-black text-rose-500 uppercase tracking-widest">Pendência Crítica</p>
-                            <p className="text-[11px] font-bold text-rose-400/80 mt-0.5">
-                              {overdueInfo.count} parcela(s) vencida(s) há {overdueInfo.daysOverdue} dias.
+                          <div className="text-right">
+                            <p className="text-[11px] font-semibold text-rose-700/80 dark:text-rose-300/80">Total em Atraso</p>
+                            <p className="text-base font-extrabold font-mono text-rose-700 dark:text-rose-300 tabular-nums">
+                              {formatCurrency(overdueInfo.amount)}
                             </p>
                           </div>
                         </div>
-                        <div className="text-right">
-                          <p className="text-[10px] font-black text-slate-500 uppercase">Total em Atraso</p>
-                          <p className="text-lg font-black text-rose-500">{formatCurrency(overdueInfo.amount)}</p>
-                        </div>
-                      </div>
-                    )}
-                  </div>
+                      )}
+                    </div>
 
-                  <AnimatePresence>
-                    {isSelected && (
-                      <motion.div 
-                        initial={{ height: 0, opacity: 0 }}
-                        animate={{ height: "auto", opacity: 1 }}
-                        exit={{ height: 0, opacity: 0 }}
-                        className="border-t border-slate-800 bg-black/20"
-                      >
-                        <div className="p-6 sm:p-8 space-y-8">
-                          {/* Dependents Detail */}
-                          {p.dependents && p.dependents.length > 0 && (
-                            <div className="space-y-4">
-                              <div className="flex items-center gap-2">
-                                <Users className="text-indigo-400" size={18} />
-                                <h4 className="text-sm font-black text-white uppercase tracking-tighter">Dependentes Familiares</h4>
-                              </div>
-                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                                {p.dependents.map(dep => (
-                                  <div key={dep.id} className="bg-slate-800/40 p-4 rounded-2xl border border-slate-700/50">
-                                    <div className="flex justify-between items-start mb-2">
-                                      <p className="text-sm font-bold text-white">{dep.name}</p>
-                                      <span className="text-[8px] font-black uppercase px-2 py-0.5 rounded bg-slate-900 text-slate-400 border border-slate-800">{dep.relationship}</span>
+                    <AnimatePresence>
+                      {isSelected && (
+                        <motion.div
+                          initial={{ height: 0, opacity: 0 }}
+                          animate={{ height: "auto", opacity: 1 }}
+                          exit={{ height: 0, opacity: 0 }}
+                          transition={{ duration: 0.2, ease: 'easeOut' }}
+                          className="border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50"
+                        >
+                          <div className="p-4 sm:p-6 space-y-6">
+                            {/* Dependents Detail */}
+                            {p.dependents && p.dependents.length > 0 && (
+                              <div className="space-y-3">
+                                <div className="flex items-center gap-2">
+                                  <Users className="text-blue-600 dark:text-blue-400" size={16} />
+                                  <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider">Dependentes Familiares</h4>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                                  {p.dependents.map(dep => (
+                                    <div key={dep.id} className="bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+                                      <div className="flex justify-between items-start gap-2 mb-2">
+                                        <p className="text-sm font-bold text-slate-900 dark:text-slate-50 truncate">{dep.name}</p>
+                                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 shrink-0">
+                                          {dep.relationship}
+                                        </span>
+                                      </div>
+                                      <div className="flex justify-between items-end text-xs">
+                                        <div>
+                                          <p className="text-[11px] text-slate-500 dark:text-slate-400">Idade 2028</p>
+                                          <p className="font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums">{dep.ageAtCamp} anos</p>
+                                        </div>
+                                        <div className="text-right">
+                                          <p className="text-[11px] text-slate-500 dark:text-slate-400">Categoria</p>
+                                          <p className={cn(
+                                            "font-bold",
+                                            dep.paymentType === 'Inteira' ? "text-blue-700 dark:text-blue-400" :
+                                            dep.paymentType === 'Meia' ? "text-emerald-700 dark:text-emerald-400" :
+                                            "text-slate-600 dark:text-slate-300"
+                                          )}>
+                                            {dep.paymentType}
+                                          </p>
+                                        </div>
+                                      </div>
                                     </div>
-                                    <div className="flex justify-between items-end">
-                                      <div>
-                                        <p className="text-[9px] text-slate-500 font-bold uppercase tracking-widest">Idade 2028</p>
-                                        <p className="text-sm font-black text-indigo-400">{dep.ageAtCamp} Anos</p>
-                                      </div>
-                                      <div className="text-right">
-                                        <p className="text-[9px] text-slate-500 font-bold uppercase tracking-widest">Categoria</p>
-                                        <p className={cn(
-                                          "text-sm font-black",
-                                          dep.paymentType === 'Inteira' ? "text-indigo-400" : 
-                                          dep.paymentType === 'Meia' ? "text-emerald-400" : 
-                                          "text-slate-300"
-                                        )}>{dep.paymentType}</p>
-                                      </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Logistics & Payment Detail */}
+                            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                              <div className="lg:col-span-4 space-y-4">
+                                <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
+                                  <h4 className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider mb-3 flex items-center gap-2">
+                                    <Rocket size={14} className="text-blue-600 dark:text-blue-400" /> Logística de Viagem
+                                  </h4>
+                                  <div className="flex items-center gap-3.5">
+                                    <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 flex items-center justify-center text-blue-700 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800/70 shrink-0">
+                                      {p.transport === 'Ônibus' ? <Users size={18} /> : <Car size={18} />}
+                                    </div>
+                                    <div>
+                                      <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Modalidade</p>
+                                      <p className="text-base font-bold text-slate-900 dark:text-slate-50">{p.transport}</p>
                                     </div>
                                   </div>
-                                ))}
-                              </div>
-                            </div>
-                          )}
+                                </div>
 
-                          {/* Logistics & Payment Detail */}
-                          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-                            <div className="lg:col-span-4 space-y-6">
-                              <div className="bg-slate-800/40 p-6 rounded-3xl border border-slate-700/50">
-                                <h4 className="text-xs font-black text-white uppercase tracking-widest mb-4 flex items-center gap-2">
-                                  <Rocket size={14} className="text-blue-400" /> Logística de Viagem
-                                </h4>
-                                <div className="flex items-center gap-4">
-                                  <div className="w-12 h-12 rounded-2xl bg-blue-500/10 flex items-center justify-center text-blue-400 border border-blue-500/10">
-                                    {p.transport === 'Ônibus' ? <Users size={24} /> : <Car size={24} />}
-                                  </div>
-                                  <div>
-                                    <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Modalidade</p>
-                                    <p className="text-xl font-black text-white">{p.transport}</p>
+                                <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
+                                  <h4 className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider mb-3 flex items-center gap-2">
+                                    <Receipt size={14} className="text-emerald-600 dark:text-emerald-400" /> Ações de Recibo
+                                  </h4>
+                                  <div className="grid grid-cols-2 gap-2.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => generatePDFReceipt(p, installmentsMap[p.id] || [])}
+                                      className="flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/80 dark:hover:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 transition-colors text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                                      title="Recibo em PDF"
+                                    >
+                                      <Download size={15} />
+                                      <span>Recibo</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => generatePaymentBooklet(p, installmentsMap[p.id] || [])}
+                                      className="flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-slate-50 hover:bg-blue-50 hover:border-blue-200 dark:bg-slate-800/80 dark:hover:bg-blue-950/60 dark:border-slate-700 dark:hover:border-blue-800 rounded-xl border border-slate-200 transition-colors text-slate-700 hover:text-blue-700 dark:text-slate-200 dark:hover:text-blue-300 text-xs font-semibold cursor-pointer"
+                                      title="Gerar Carnê"
+                                    >
+                                      <FileStack size={15} />
+                                      <span>Carnê</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => sendWhatsAppReceipt(p, installmentsMap[p.id] || [])}
+                                      className="flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-200 dark:bg-slate-800/80 dark:hover:bg-emerald-950/60 dark:border-slate-700 dark:hover:border-emerald-800 rounded-xl border border-slate-200 transition-colors text-slate-700 hover:text-emerald-700 dark:text-slate-200 dark:hover:text-emerald-300 text-xs font-semibold cursor-pointer"
+                                      title="Enviar no WhatsApp"
+                                    >
+                                      <Phone size={15} />
+                                      <span>WhatsApp</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setShowPixModal(true)}
+                                      className="flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-slate-50 hover:bg-amber-50 hover:border-amber-200 dark:bg-slate-800/80 dark:hover:bg-amber-950/60 dark:border-slate-700 dark:hover:border-amber-800 rounded-xl border border-slate-200 transition-colors text-slate-700 hover:text-amber-700 dark:text-slate-200 dark:hover:text-amber-300 text-xs font-semibold cursor-pointer"
+                                      title="QR Code Pix"
+                                    >
+                                      <QrCode size={15} />
+                                      <span>Pix QR</span>
+                                    </button>
                                   </div>
                                 </div>
                               </div>
-                              
-                              <div className="bg-slate-800/40 p-6 rounded-3xl border border-slate-700/50">
-                                <h4 className="text-xs font-black text-white uppercase tracking-widest mb-4 flex items-center gap-2">
-                                  <Receipt size={14} className="text-emerald-400" /> Ações de Recibo
-                                </h4>
-                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                                  <button 
-                                    onClick={() => generatePDFReceipt(p, installmentsMap[p.id] || [])}
-                                    className="flex flex-col items-center justify-center gap-2 p-3 bg-slate-900 hover:bg-slate-800 rounded-2xl border border-slate-800 transition-all text-slate-400 hover:text-white"
-                                    title="Recibo"
-                                  >
-                                    <Download size={20} />
-                                    <span className="text-[8px] font-black uppercase text-center">Recibo</span>
-                                  </button>
-                                  <button 
-                                    onClick={() => generatePaymentBooklet(p, installmentsMap[p.id] || [])}
-                                    className="flex flex-col items-center justify-center gap-2 p-3 bg-slate-900 hover:bg-slate-800 rounded-2xl border border-slate-800 transition-all text-slate-400 hover:text-blue-400"
-                                    title="Gerar Carnê"
-                                  >
-                                    <FileStack size={20} />
-                                    <span className="text-[8px] font-black uppercase text-center">Carnê</span>
-                                  </button>
-                                  <button 
-                                    onClick={() => sendWhatsAppReceipt(p, installmentsMap[p.id] || [])}
-                                    className="flex flex-col items-center justify-center gap-2 p-3 bg-slate-900 hover:bg-slate-800 rounded-2xl border border-slate-800 transition-all text-slate-400 hover:text-emerald-400"
-                                    title="WhatsApp"
-                                  >
-                                    <Phone size={20} />
-                                    <span className="text-[8px] font-black uppercase text-center">WhatsApp</span>
-                                  </button>
-                                  <button 
-                                    onClick={() => setShowPixModal(true)}
-                                    className="flex flex-col items-center justify-center gap-2 p-3 bg-slate-900 hover:bg-slate-800 rounded-2xl border border-slate-800 transition-all text-slate-400 hover:text-amber-400"
-                                    title="QR Code Pix"
-                                  >
-                                    <QrCode size={20} />
-                                    <span className="text-[8px] font-black uppercase text-center">Pix QR</span>
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
 
-                            <div className="lg:col-span-8">
-                                <div className="bg-black/30 rounded-3xl border border-slate-800 p-4 sm:p-8 overflow-hidden">
+                              <div className="lg:col-span-8">
+                                <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 overflow-hidden">
                                   {(() => {
                                     const activeTab = activeDetailTab[p.id] || 'installments';
                                     const participantLogs = (paymentHistory || [])
@@ -1908,78 +2766,131 @@ const Participantes: React.FC = () => {
 
                                     return (
                                       <>
-                                        <div className="flex flex-wrap items-center justify-between border-b border-slate-800 pb-4 mb-6 gap-4">
-                                          <div className="flex items-center gap-2">
+                                        <div className="flex flex-wrap items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3.5 mb-4 gap-3">
+                                          <div className="flex flex-wrap items-center gap-1.5">
                                             <button
+                                              type="button"
                                               onClick={() => setActiveDetailTab(prev => ({ ...prev, [p.id]: 'installments' }))}
                                               className={cn(
-                                                "px-4 py-2 text-xs font-black uppercase tracking-wider rounded-xl transition-all flex items-center gap-2",
-                                                activeTab === 'installments' 
-                                                  ? "bg-indigo-500/15 text-indigo-400 border border-indigo-500/30" 
-                                                  : "text-slate-400 hover:text-white hover:bg-slate-800/40 border border-transparent"
+                                                "px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 border cursor-pointer",
+                                                activeTab === 'installments'
+                                                  ? "bg-slate-900 text-white border-slate-900 dark:bg-blue-600 dark:border-blue-600"
+                                                  : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 dark:hover:bg-slate-700"
                                               )}
                                             >
                                               <CreditCard size={14} />
                                               Extrato de Parcelas
                                             </button>
                                             <button
+                                              type="button"
                                               onClick={() => setActiveDetailTab(prev => ({ ...prev, [p.id]: 'history' }))}
                                               className={cn(
-                                                "px-4 py-2 text-xs font-black uppercase tracking-wider rounded-xl transition-all flex items-center gap-2 relative",
-                                                activeTab === 'history' 
-                                                  ? "bg-indigo-500/15 text-indigo-400 border border-indigo-500/30" 
-                                                  : "text-slate-400 hover:text-white hover:bg-slate-800/40 border border-transparent"
+                                                "px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 border cursor-pointer",
+                                                activeTab === 'history'
+                                                  ? "bg-slate-900 text-white border-slate-900 dark:bg-blue-600 dark:border-blue-600"
+                                                  : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 dark:hover:bg-slate-700"
                                               )}
                                             >
                                               <Clock size={14} />
-                                              Histórico de Registros
-                                              {participantLogs.length > 0 && (
-                                                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-500 text-[10px] font-black text-white ml-1 shrink-0">
-                                                  {participantLogs.length}
-                                                </span>
-                                              )}
+                                              Histórico ({participantLogs.length})
                                             </button>
                                           </div>
                                           <div className="text-left sm:text-right">
-                                            <p className="text-[9px] font-black text-slate-500 uppercase">Plano de Inscrição</p>
-                                            <p className="text-xs font-black text-indigo-400">{p.installments}x de {formatCurrency((p.totalValue || 0) / (p.installments || 1))}</p>
+                                            <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                              Plano de Inscrição{p.installmentMode === 'custom' ? ' (Semestral / Personalizado)' : ''}
+                                            </p>
+                                            <p className="text-xs font-bold font-mono text-blue-700 dark:text-blue-400 tabular-nums">
+                                              {p.installments}x de {formatCurrency((p.totalValue || 0) / (p.installments || 1))}
+                                            </p>
                                           </div>
                                         </div>
 
+                                        {!isExempt && (() => {
+                                          const balanceInfo = participantBalancesMap[p.id] || { totalPaid: 0, remaining: p.isPaid ? 0 : (p.totalValue || 0) };
+                                          return (
+                                            <div className="grid grid-cols-3 gap-2.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 rounded-xl p-3 mb-4">
+                                              <div>
+                                                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Total do Plano</p>
+                                                <p className="text-xs sm:text-sm font-bold font-mono text-slate-900 dark:text-slate-50 tabular-nums">
+                                                  {formatCurrency(p.totalValue || 0)}
+                                                </p>
+                                              </div>
+                                              <div>
+                                                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Total Pago</p>
+                                                <p className="text-xs sm:text-sm font-bold font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
+                                                  {formatCurrency(balanceInfo.totalPaid)}
+                                                </p>
+                                              </div>
+                                              <div className="text-right">
+                                                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Valor para Quitação</p>
+                                                <p className={cn(
+                                                  "text-xs sm:text-sm font-extrabold font-mono tabular-nums",
+                                                  balanceInfo.remaining <= 0.01 ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"
+                                                )}>
+                                                  {formatCurrency(balanceInfo.remaining)}
+                                                </p>
+                                              </div>
+                                            </div>
+                                          );
+                                        })()}
+
                                         {activeTab === 'installments' ? (
-                                          <div className="space-y-3 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar no-scrollbar">
+                                          <div className="space-y-2.5 max-h-[400px] overflow-y-auto pr-1 no-scrollbar">
                                             {(installmentsMap[p.id] || []).map(inst => {
+                                              const instStatus = getInstallmentStatus(inst);
                                               return (
-                                                <div key={inst.id} className="bg-slate-900/50 p-3 sm:p-4 rounded-2xl border border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4 group/inst">
-                                                  <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                                                <div
+                                                  key={inst.id}
+                                                  className="bg-slate-50/70 dark:bg-slate-800/50 p-3 sm:p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                                                >
+                                                  <div className="flex items-center gap-3 min-w-0">
                                                     <div className={cn(
-                                                      "w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center font-black text-xs shrink-0",
-                                                      inst.isPaid ? "bg-emerald-500/10 text-emerald-500" : "bg-slate-800 text-slate-500"
+                                                      "w-9 h-9 rounded-lg flex items-center justify-center font-mono font-bold text-xs shrink-0 border",
+                                                      inst.isPaid
+                                                        ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/70"
+                                                        : "bg-white text-slate-600 border-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:border-slate-700"
                                                     )}>
-                                                      {inst.isPaid ? <CheckCircle2 size={18} /> : inst.month.split('-')[1]}
+                                                      {inst.isPaid ? <CheckCircle2 size={17} /> : inst.month.split('-')[1]}
                                                     </div>
-                                                    <div className="min-w-0 flex flex-col gap-1">
-                                                      <div>
-                                                        <p className="text-[11px] font-black text-white leading-none mb-1">{inst.month}</p>
-                                                        <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Vence {formatDate(inst.dueDate)}</p>
-                                                      </div>
-                                                      {inst.paidByEmail && (
-                                                        <span className="text-[9px] font-bold text-slate-400 bg-slate-900/80 px-2 py-0.5 rounded-lg border border-slate-800 inline-block self-start leading-tight">
-                                                          Registrado por: <span className="text-indigo-400">{inst.paidByEmail}</span>
-                                                          {inst.paidAt && ` em ${new Date(inst.paidAt).toLocaleDateString('pt-BR')} às ${new Date(inst.paidAt).toLocaleTimeString('pt-BR', {hour: '2-digit', minute:'2-digit'})}`}
+                                                    <div className="min-w-0 space-y-0.5">
+                                                      <div className="flex items-center gap-2">
+                                                        <p className="text-xs font-bold font-mono text-slate-900 dark:text-slate-100 tabular-nums">{inst.month}</p>
+                                                        <span className={cn("text-[10px] font-semibold px-1.5 py-0.5 rounded border", instStatus.class)}>
+                                                          {instStatus.label}
                                                         </span>
+                                                      </div>
+                                                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                                                        Vence {formatDate(inst.dueDate)}
+                                                      </p>
+                                                      {inst.paidByEmail && (
+                                                        <p className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
+                                                          Por <span className="font-semibold text-slate-700 dark:text-slate-200">{inst.paidByEmail}</span>
+                                                          {inst.paidAt && ` em ${new Date(inst.paidAt).toLocaleDateString('pt-BR')}`}
+                                                        </p>
                                                       )}
                                                     </div>
                                                   </div>
-                                                  
-                                                  <div className="flex items-center justify-between sm:justify-end gap-4 sm:gap-6 w-full sm:w-auto pt-3 sm:pt-0 border-t border-slate-800/50 sm:border-0">
+
+                                                  <div className="flex items-center justify-between sm:justify-end gap-4 w-full sm:w-auto pt-2.5 sm:pt-0 border-t border-slate-200/80 dark:border-slate-700/80 sm:border-0">
                                                     <div className="text-left sm:text-right">
-                                                      <p className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase leading-none mb-1">Pago</p>
-                                                      <p className="text-xs sm:text-sm font-black text-white">{formatCurrency(inst.paidAmount || 0)}</p>
+                                                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-none mb-1">Valor</p>
+                                                      <p className="text-xs font-bold font-mono text-slate-900 dark:text-slate-100 tabular-nums">
+                                                        {formatCurrency(inst.amount)}
+                                                      </p>
                                                     </div>
-                                                    
-                                                    <div className="flex items-center gap-1.5 sm:gap-2">
-                                                      <button 
+                                                    <div className="text-left sm:text-right">
+                                                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-none mb-1">Pago</p>
+                                                      <p className={cn(
+                                                        "text-xs font-bold font-mono tabular-nums",
+                                                        (inst.paidAmount || 0) > 0 ? "text-emerald-700 dark:text-emerald-400" : "text-slate-500 dark:text-slate-400"
+                                                      )}>
+                                                        {formatCurrency(inst.paidAmount || 0)}
+                                                      </p>
+                                                    </div>
+
+                                                    <div className="flex items-center gap-1.5">
+                                                      <button
+                                                        type="button"
                                                         onClick={() => setConfirmStatusModal({
                                                           participantId: p.id,
                                                           installmentId: inst.id,
@@ -1989,19 +2900,22 @@ const Participantes: React.FC = () => {
                                                           participantName: p.name
                                                         })}
                                                         className={cn(
-                                                          "p-2 sm:p-2.5 rounded-xl transition-all",
-                                                          inst.isPaid ? "bg-emerald-500 text-white" : "bg-slate-800 text-slate-500 hover:bg-emerald-500/20 hover:text-emerald-400"
+                                                          "p-2 rounded-lg border transition-colors cursor-pointer",
+                                                          inst.isPaid
+                                                            ? "bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700"
+                                                            : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-emerald-50 hover:border-emerald-200 hover:text-emerald-700 dark:hover:bg-emerald-950/60 dark:hover:border-emerald-800 dark:hover:text-emerald-300"
                                                         )}
                                                         title={inst.isPaid ? "Marcar como pendente" : "Marcar como pago"}
                                                       >
-                                                        <CheckCircle2 size={18} />
+                                                        <CheckCircle2 size={16} />
                                                       </button>
-                                                      <button 
+                                                      <button
+                                                        type="button"
                                                         onClick={() => openPartialPayment(p.id, inst)}
-                                                        className="p-2 sm:p-2.5 bg-slate-800 text-slate-500 hover:bg-blue-500/20 hover:text-blue-400 rounded-xl transition-all"
+                                                        className="p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700 dark:hover:bg-blue-950/60 dark:hover:border-blue-800 dark:hover:text-blue-300 rounded-lg transition-colors cursor-pointer"
                                                         title="Pagamento Parcial"
                                                       >
-                                                        <CreditCard size={18} />
+                                                        <CreditCard size={16} />
                                                       </button>
                                                     </div>
                                                   </div>
@@ -2010,54 +2924,52 @@ const Participantes: React.FC = () => {
                                             })}
                                           </div>
                                         ) : (
-                                          <div className="space-y-3 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar no-scrollbar">
+                                          <div className="space-y-2.5 max-h-[400px] overflow-y-auto pr-1 no-scrollbar">
                                             {participantLogs.length === 0 ? (
-                                              <div className="flex flex-col items-center justify-center py-12 text-center">
-                                                <div className="w-12 h-12 rounded-full bg-slate-800/50 flex items-center justify-center text-slate-500 mb-3 border border-slate-700/30 animate-pulse">
-                                                  <Clock size={20} />
-                                                </div>
-                                                <p className="text-xs font-bold text-slate-400">Nenhum pagamento registrado no histórico</p>
-                                                <p className="text-[10px] text-slate-500 mt-1 max-w-[280px]">Os pagamentos ou parcelas baixadas a partir de agora aparecerão listados aqui de forma imutável.</p>
+                                              <div className="flex flex-col items-center justify-center py-10 text-center bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-dashed border-slate-200 dark:border-slate-700">
+                                                <Clock size={24} className="text-slate-400 dark:text-slate-500 mb-2" />
+                                                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">Nenhum pagamento registrado no histórico</p>
+                                                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 max-w-[280px]">
+                                                  Os pagamentos ou parcelas baixadas aparecerão listados aqui.
+                                                </p>
                                               </div>
                                             ) : (
                                               participantLogs.map(log => (
-                                                <div key={log.id} className="bg-slate-900/50 p-4 rounded-2xl border border-slate-800/80 flex flex-col gap-3">
-                                                  <div className="flex items-start justify-between gap-4">
-                                                    <div className="flex items-center gap-3">
+                                                <div key={log.id} className="bg-slate-50/70 dark:bg-slate-800/50 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/80 space-y-2.5">
+                                                  <div className="flex items-start justify-between gap-3">
+                                                    <div className="flex items-center gap-2.5">
                                                       <div className={cn(
-                                                        "w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border",
-                                                        log.amountPaid > 0 
-                                                          ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400" 
-                                                          : "bg-rose-500/10 border-rose-500/20 text-rose-400"
+                                                        "w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border",
+                                                        log.amountPaid > 0
+                                                          ? "bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-800/70 dark:text-emerald-300"
+                                                          : "bg-rose-50 border-rose-200 text-rose-600 dark:bg-rose-950/60 dark:border-rose-800/70 dark:text-rose-300"
                                                       )}>
-                                                        <ArrowUpRight size={16} className={log.amountPaid < 0 ? "rotate-180" : ""} />
+                                                        <ArrowUpRight size={15} className={log.amountPaid < 0 ? "rotate-180" : ""} />
                                                       </div>
                                                       <div>
-                                                        <p className="text-xs font-black text-white leading-none mb-1">
+                                                        <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
                                                           {log.amountPaid > 0 ? "Pagamento Recebido" : "Ajuste / Cancelamento"}
                                                         </p>
-                                                        <p className="text-[9px] font-bold text-slate-500 uppercase tracking-widest">
-                                                          {new Date(log.date).toLocaleDateString('pt-BR')} às {new Date(log.date).toLocaleTimeString('pt-BR', {hour: '2-digit', minute:'2-digit'})}
+                                                        <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                                                          {new Date(log.date).toLocaleDateString('pt-BR')} às {new Date(log.date).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
                                                         </p>
                                                       </div>
                                                     </div>
-                                                    <div className="text-right">
-                                                      <span className={cn(
-                                                        "text-sm font-black",
-                                                        log.amountPaid > 0 ? "text-emerald-400" : "text-rose-400"
-                                                      )}>
-                                                        {log.amountPaid > 0 ? "+" : ""}{formatCurrency(log.amountPaid)}
-                                                      </span>
-                                                    </div>
+                                                    <span className={cn(
+                                                      "text-sm font-extrabold font-mono tabular-nums",
+                                                      log.amountPaid > 0 ? "text-emerald-700 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                                                    )}>
+                                                      {log.amountPaid > 0 ? "+" : ""}{formatCurrency(log.amountPaid)}
+                                                    </span>
                                                   </div>
-                                                  
-                                                  <div className="bg-slate-950/40 px-3 py-2.5 rounded-xl border border-slate-900/60">
-                                                    <p className="text-[11px] text-slate-300 font-bold leading-relaxed">{log.description}</p>
+
+                                                  <div className="bg-white dark:bg-slate-900 px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-700/80">
+                                                    <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">{log.description}</p>
                                                   </div>
-                                                  
-                                                  <div className="flex items-center justify-between text-[9px] text-slate-500 font-bold">
-                                                    <span>REGISTRADO POR: <span className="text-indigo-400">{log.paidByEmail}</span></span>
-                                                    <span className="text-slate-600 font-mono text-[8px] uppercase">ID: {log.id.slice(0, 8)}</span>
+
+                                                  <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                                                    <span>Registrado por: <strong className="text-slate-700 dark:text-slate-200">{log.paidByEmail}</strong></span>
+                                                    <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500">#{log.id.slice(0, 8)}</span>
                                                   </div>
                                                 </div>
                                               ))
@@ -2072,66 +2984,82 @@ const Participantes: React.FC = () => {
                             </div>
                           </div>
                         </motion.div>
-                    )}
-                  </AnimatePresence>
-                </motion.div>
-              );
-            })
-          )}
-        </div>
+                      )}
+                    </AnimatePresence>
+                  </motion.div>
+                );
+              })
+            )}
+          </div>
         </div>
 
         {/* Right Side: Cobrança Rápida (WhatsApp) */}
-        <div className="lg:col-span-1 space-y-4">
-          <div className="flex items-center justify-between px-2">
-            <h2 className="text-lg font-black text-white uppercase tracking-tighter flex items-center gap-2">
-              <MessageSquare size={18} className="text-emerald-400" />
-              Cobrança Rápida (WhatsApp)
-            </h2>
+        <div className="lg:col-span-4 space-y-4">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+              <MessageSquare size={18} />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-50">Cobrança Rápida</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Envio direto de lembrete via WhatsApp</p>
+            </div>
           </div>
 
-          <div id="quick-billing-card" className="bg-slate-900 rounded-[32px] p-6 border border-slate-800 shadow-xl flex flex-col lg:sticky lg:top-6 min-h-[350px]">
-            <div className="flex justify-between items-center mb-6">
-              <h3 className="text-xs font-black text-slate-400 uppercase tracking-widest">
-                Atrasos Pendentes
-              </h3>
-              <span className="text-[9px] font-black text-rose-500 bg-rose-500/10 px-2.5 py-1 rounded-lg border border-rose-500/10 uppercase tracking-widest animate-pulse">
-                {overdueList.length} em atraso
+          <div id="quick-billing-card" className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none flex flex-col lg:sticky lg:top-20 min-h-[340px]">
+            <div className="flex flex-wrap justify-between items-center gap-2 pb-4 mb-4 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <h3 className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
+                  Atrasos Pendentes
+                </h3>
+                {summaryStats.totalOverdueAmount > 0 && (
+                  <p className="text-xs font-mono font-extrabold text-rose-600 dark:text-rose-400 tabular-nums mt-0.5">
+                    {formatCurrency(summaryStats.totalOverdueAmount)}
+                  </p>
+                )}
+              </div>
+              <span className={cn(
+                "text-xs font-bold px-2.5 py-1 rounded-full border font-mono tabular-nums",
+                overdueList.length > 0
+                  ? "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/70"
+                  : "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/70"
+              )}>
+                {overdueList.length} {overdueList.length === 1 ? 'em atraso' : 'em atraso'}
               </span>
             </div>
 
-            <div className="flex-1 overflow-y-auto max-h-[500px] pr-1 scrollbar-thin scrollbar-thumb-slate-800 space-y-3">
+            <div className="flex-1 overflow-y-auto max-h-[520px] pr-1 space-y-2.5 no-scrollbar">
               {overdueList.length === 0 ? (
-                <div className="h-full flex flex-col items-center justify-center py-12 px-4 bg-black/20 rounded-2xl border border-dashed border-slate-800 text-center">
-                  <CheckCircle2 className="text-emerald-500 mb-3 opacity-20" size={36} />
-                  <h4 className="text-xs font-black text-slate-400 uppercase tracking-wider">Tudo em Dia</h4>
-                  <p className="text-[10px] text-slate-500 font-medium max-w-[200px] mt-1">Nenhum camper possui pendência ou parcela vencida.</p>
+                <div className="h-full flex flex-col items-center justify-center py-12 px-4 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 text-center">
+                  <CheckCircle2 className="text-emerald-600 dark:text-emerald-400 mb-2.5" size={32} />
+                  <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">Tudo em Dia</h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-[220px] mt-1">
+                    Nenhum acamper possui pendência ou parcela vencida.
+                  </p>
                 </div>
               ) : (
                 overdueList.map((item) => (
-                  <div 
-                    key={item.id} 
-                    className="bg-black/20 p-4 rounded-2xl border border-slate-800/80 hover:border-slate-700/80 flex items-center justify-between gap-4 transition-all duration-200 group"
+                  <div
+                    key={item.id}
+                    className="bg-slate-50/80 hover:bg-slate-50 dark:bg-slate-800/50 dark:hover:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/80 flex items-center justify-between gap-3 transition-colors"
                   >
-                    <div className="overflow-hidden space-y-1 flex-1">
-                      <h4 className="text-xs sm:text-sm font-black text-white truncate">{item.name}</h4>
-                      <div className="flex flex-wrap items-center gap-y-1 gap-x-2">
-                        <div className="flex items-center gap-1">
-                          <Clock size={11} className="text-slate-500" />
-                          <span className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">
-                            Venceu {item.dueDate ? formatDate(item.dueDate) : 'Parcela'}
-                          </span>
-                        </div>
+                    <div className="min-w-0 space-y-1 flex-1">
+                      <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug break-words">{item.name}</h4>
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                        <Clock size={12} className="text-slate-400 dark:text-slate-500 shrink-0" />
+                        <span>Venceu {item.dueDate ? formatDate(item.dueDate) : 'Parcela'}</span>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3 shrink-0">
+                    <div className="flex items-center gap-2.5 shrink-0">
                       <div className="text-right">
-                        <p className="text-xs sm:text-sm font-black text-rose-400">{formatCurrency(item.totalOverdue)}</p>
-                        <p className="text-[8px] font-bold text-slate-600 uppercase tracking-widest">Atrasado</p>
+                        <p className="text-xs sm:text-sm font-extrabold font-mono text-rose-600 dark:text-rose-400 tabular-nums">
+                          {formatCurrency(item.totalOverdue)}
+                        </p>
+                        <p className="text-[10px] font-semibold text-rose-700/80 dark:text-rose-400/80">Atrasado</p>
                       </div>
 
                       <button
+                        type="button"
                         onClick={() => {
                           if (!item.phone) return;
                           const cleanPhone = item.phone.replace(/\D/g, '');
@@ -2146,15 +3074,15 @@ const Participantes: React.FC = () => {
                         }}
                         disabled={!item.phone}
                         className={cn(
-                          "p-2.5 rounded-xl transition-all flex items-center justify-center active:scale-90",
-                          item.phone 
-                            ? "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 hover:text-emerald-300" 
-                            : "bg-slate-800 text-slate-600 cursor-not-allowed opacity-40"
+                          "p-2.5 rounded-xl border transition-colors flex items-center justify-center",
+                          item.phone
+                            ? "bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-700 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 dark:border-emerald-800/70 dark:text-emerald-300 cursor-pointer"
+                            : "bg-slate-100 border-slate-200 text-slate-300 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-600 cursor-not-allowed"
                         )}
                         title={item.phone ? "Enviar cobrança amigável via WhatsApp" : "Sem telefone cadastrado"}
                       >
                         <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
-                          <path d="M.057 24l1.687-6.163c-1.041-1.804-1.588-3.849-1.587-5.946C.062 5.248 5.308 0 11.722 0c3.107.002 6.028 1.211 8.225 3.41s3.402 5.12 3.4 8.228c-.005 6.473-5.251 11.721-11.665 11.721-2.002-.001-3.97-.514-5.711-1.493L0 24zm6.59-14.859c-.12-.268-.247-.274-.361-.278-.093-.004-.201-.004-.308-.004s-.282.04-.429.198c-.148.158-.564.55-.564 1.34s.577 1.554.657 1.662c.081.108 1.135 1.733 2.75 2.43 1.343.58 1.616.465 1.905.438.289-.026.932-.38 1.066-.748.134-.368.134-.683.094-.748-.04-.065-.148-.105-.308-.185-.16-.081-.676-.249-1.288-.795-.476-.424-.797-.948-.891-1.11-.093-.162-.01-.25.071-.33.073-.072.162-.19.242-.285.08-.096.108-.16.162-.268.054-.105.027-.2-.013-.281-.04-.082-.361-.871-.495-1.197z"/>
+                          <path d="M.057 24l1.687-6.163c-1.041-1.804-1.588-3.849-1.587-5.946C.062 5.248 5.308 0 11.722 0c3.107.002 6.028 1.211 8.225 3.41s3.402 5.12 3.4 8.228c-.005 6.473-5.251 11.721-11.665 11.721-2.002-.001-3.97-.514-5.711-1.493L0 24zm6.59-14.859c-.12-.268-.247-.274-.361-.278-.093-.004-.201-.004-.308-.004s-.282.04-.429.198c-.148.158-.564.55-.564 1.34s.577 1.554.657 1.662c.081.108 1.135 1.733 2.75 2.43 1.343.58 1.616.465 1.905.438.289-.026.932-.38 1.066-.748.134-.368.134-.683.094-.748-.04-.065-.148-.105-.308-.185-.16-.081-.676-.249-1.288-.795-.476-.424-.797-.948-.891-1.11-.093-.162-.01-.25.071-.33.073-.072.162-.19.242-.285.08-.096.108-.16.162-.268.054-.105.027-.2-.013-.281-.04-.082-.361-.871-.495-1.197z" />
                         </svg>
                       </button>
                     </div>
@@ -2165,37 +3093,39 @@ const Participantes: React.FC = () => {
           </div>
         </div>
       </div>
-      
+
       {/* Modals */}
       <AnimatePresence>
         {obsModal.isOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-xs">
             <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
+              initial={{ opacity: 0, scale: 0.96 }}
               animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl"
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-xl"
             >
-              <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2 mb-4">
-                <Edit3 size={16} className="text-amber-500" /> Editar Observação
+              <h3 className="text-base font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2 mb-4">
+                <Edit3 size={16} className="text-amber-600 dark:text-amber-400" /> Editar Observação
               </h3>
               <textarea
                 rows={3}
                 placeholder="Ex: Renegociação, justificativa de atraso..."
                 value={obsModal.text}
                 onChange={e => setObsModal(prev => ({ ...prev, text: e.target.value }))}
-                className="w-full p-3 bg-slate-800 border border-slate-700 rounded-xl outline-none text-slate-100 font-medium text-sm resize-none mb-4 focus:border-amber-500/50"
+                className="w-full p-3 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 text-slate-900 dark:text-slate-100 font-medium text-sm resize-none mb-4 placeholder:text-slate-400 dark:placeholder:text-slate-500"
               />
-              <div className="flex gap-2 justify-end">
+              <div className="flex gap-2.5 justify-end">
                 <button
+                  type="button"
                   onClick={() => setObsModal({ isOpen: false, instId: '', text: '' })}
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-400 hover:text-slate-300 hover:bg-slate-800 transition-all"
+                  className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
+                  type="button"
                   onClick={submitUpdateObservation}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-500 text-amber-950 hover:bg-amber-400 transition-all"
+                  className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 dark:bg-blue-600 text-white hover:bg-slate-800 dark:hover:bg-blue-500 transition-colors cursor-pointer"
                 >
                   Salvar
                 </button>
@@ -2205,45 +3135,53 @@ const Participantes: React.FC = () => {
         )}
 
         {paymentModal.isOpen && paymentModal.inst && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-xs">
             <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
+              initial={{ opacity: 0, scale: 0.96 }}
               animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl"
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-xl"
             >
-              <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2 mb-4">
-                <Receipt size={16} className="text-indigo-500" /> Registrar Pagamento
+              <h3 className="text-base font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2 mb-4">
+                <Receipt size={17} className="text-blue-600 dark:text-blue-400" /> Registrar Pagamento
               </h3>
-              <div className="bg-slate-800/50 border border-slate-700 p-3 rounded-xl mb-4 space-y-1">
-                <p className="text-xs text-slate-400 font-bold">Valor da Parcela: <span className="text-slate-200">{formatCurrency(paymentModal.inst.amount)}</span></p>
-                <p className="text-xs text-slate-400 font-bold">Valor já pago: <span className="text-green-400">{formatCurrency(paymentModal.inst.paidAmount || 0)}</span></p>
+              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3.5 rounded-xl mb-4 space-y-1.5">
+                <p className="text-xs text-slate-600 dark:text-slate-300 flex justify-between">
+                  <span>Valor da Parcela:</span>
+                  <strong className="font-mono text-slate-900 dark:text-slate-100 tabular-nums">{formatCurrency(paymentModal.inst.amount)}</strong>
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300 flex justify-between">
+                  <span>Valor já pago:</span>
+                  <strong className="font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">{formatCurrency(paymentModal.inst.paidAmount || 0)}</strong>
+                </p>
               </div>
-              <div className="space-y-1 mb-4">
-                <label className="text-[10px] font-bold text-slate-500 uppercase ml-1">Novo valor TOTAL pago</label>
+              <div className="space-y-1 mb-5">
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">Novo valor TOTAL pago</label>
                 <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 font-bold text-sm">R$</span>
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 dark:text-slate-400 font-semibold text-sm">R$</span>
                   <input
                     type="text"
                     value={paymentModal.amount}
                     onChange={e => setPaymentModal(prev => ({ ...prev, amount: e.target.value.replace(/[^0-9.,]/g, '') }))}
-                    className="w-full pl-9 p-3 bg-slate-800 border border-slate-700 rounded-xl outline-none text-slate-100 font-bold text-sm focus:border-indigo-500/50"
+                    className="w-full min-h-[42px] pl-10 pr-3 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 text-slate-900 dark:text-slate-100 font-mono font-bold text-sm"
                   />
                 </div>
                 {paymentModal.error && (
-                  <p className="text-xs text-red-500 mt-1 ml-1">{paymentModal.error}</p>
+                  <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">{paymentModal.error}</p>
                 )}
               </div>
-              <div className="flex gap-2 justify-end">
+              <div className="flex gap-2.5 justify-end">
                 <button
+                  type="button"
                   onClick={() => setPaymentModal({ isOpen: false, participantId: '', inst: null, amount: '' })}
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-400 hover:text-slate-300 hover:bg-slate-800 transition-all"
+                  className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
+                  type="button"
                   onClick={submitPartialPayment}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-500 text-indigo-50 hover:bg-indigo-400 transition-all"
+                  className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 dark:hover:bg-blue-500 transition-colors cursor-pointer"
                 >
                   Salvar Pagamento
                 </button>
@@ -2274,8 +3212,8 @@ const Participantes: React.FC = () => {
       <ConfirmModal
         isOpen={!!confirmStatusModal}
         title="Confirmar Alteração de Status"
-        message={confirmStatusModal?.currentPaid 
-          ? `Deseja realmente marcar a parcela de ${confirmStatusModal?.month} de ${confirmStatusModal?.participantName} como NÃO PAGA?` 
+        message={confirmStatusModal?.currentPaid
+          ? `Deseja realmente marcar a parcela de ${confirmStatusModal?.month} de ${confirmStatusModal?.participantName} como NÃO PAGA?`
           : `Deseja confirmar o recebimento da parcela de ${confirmStatusModal?.month} de ${confirmStatusModal?.participantName}?`}
         confirmText="Confirmar"
         onConfirm={() => {
@@ -2294,61 +3232,64 @@ const Participantes: React.FC = () => {
       {/* Pix QR Code Modal */}
       <AnimatePresence>
         {showPixModal && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center z-50 p-4">
-            <motion.div 
-              initial={{ scale: 0.9, opacity: 0 }}
+          <div className="fixed inset-0 bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+            <motion.div
+              initial={{ scale: 0.96, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-slate-900 border border-slate-800 p-6 rounded-3xl w-full max-w-sm relative shadow-2xl"
+              exit={{ scale: 0.96, opacity: 0 }}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 rounded-2xl w-full max-w-sm relative shadow-2xl"
             >
-              <button 
+              <button
+                type="button"
                 onClick={() => setShowPixModal(false)}
-                className="absolute top-4 right-4 p-2 text-slate-400 hover:text-white rounded-xl hover:bg-slate-800 transition-colors"
+                className="absolute top-4 right-4 p-2 text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                aria-label="Fechar modal Pix"
               >
-                <XCircle size={20} />
+                <X size={18} />
               </button>
 
-              <h3 className="text-sm font-black text-white uppercase tracking-widest mb-6 text-center">
+              <h3 className="text-base font-bold text-slate-900 dark:text-slate-50 mb-5 text-center">
                 QR Code Pix para Pagamento
               </h3>
 
-              <div className="flex flex-col items-center gap-4 bg-white/5 p-4 rounded-2xl border border-slate-800/80 mb-6">
-                <div className="bg-white p-3 rounded-2xl shadow-inner">
-                  <img 
-                    src="https://i.imgur.com/C3ItOnH.png" 
+              <div className="flex flex-col items-center gap-3.5 bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl border border-slate-200 dark:border-slate-700 mb-5">
+                <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-xs">
+                  <img
+                    src="https://i.imgur.com/C3ItOnH.png"
                     alt="QR Code Pix"
                     referrerPolicy="no-referrer"
                     className="w-44 h-44 object-contain"
                   />
                 </div>
-                <p className="text-[10px] text-slate-400 text-center font-semibold leading-relaxed">
-                  Abra o aplicativo do seu banco, escolha "Pagar com Pix" ou "Escanear QR Code" e aponte a câmera.
+                <p className="text-xs text-slate-600 dark:text-slate-300 text-center leading-relaxed">
+                  Abra o aplicativo do seu banco, escolha &ldquo;Pagar com Pix&rdquo; ou &ldquo;Escanear QR Code&rdquo; e aponte a câmera.
                 </p>
               </div>
 
-              <div className="space-y-2">
-                <label className="block text-[9px] font-black text-slate-500 uppercase tracking-wider">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Pix Copia e Cola
                 </label>
                 <div className="flex gap-2">
-                  <input 
-                    type="text" 
-                    readOnly 
+                  <input
+                    type="text"
+                    readOnly
                     value="00020101021126470014BR.GOV.BCB.PIX0125acampacentral@hotmail.com5204000053039865802BR5925IGREJA BATISTA CENTRAL NO6009SAO PAULO62080504daqr6304B4D0"
-                    className="bg-slate-950 border border-slate-800/80 rounded-xl px-3 py-2 text-xs text-slate-300 font-mono focus:outline-none flex-1 truncate select-all"
+                    className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-700 dark:text-slate-200 font-mono focus:outline-none flex-1 truncate select-all"
                   />
-                  <button 
+                  <button
+                    type="button"
                     onClick={handleCopyPix}
-                    className="px-3 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold text-xs transition-colors whitespace-nowrap"
+                    className="min-h-[38px] px-3.5 bg-blue-600 hover:bg-blue-700 dark:hover:bg-blue-500 text-white rounded-xl font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer"
                     title="Copiar Código"
                   >
                     {copiedPix ? 'Copiado!' : 'Copiar'}
                   </button>
                 </div>
               </div>
-              
-              <div className="mt-4 pt-4 border-t border-slate-800/60 text-center">
-                <span className="text-[9px] font-bold text-indigo-400 uppercase tracking-widest">
+
+              <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800 text-center">
+                <span className="text-xs font-semibold text-blue-700 dark:text-blue-400">
                   Chave Email: acampacentral@hotmail.com
                 </span>
               </div>
@@ -2356,18 +3297,6 @@ const Participantes: React.FC = () => {
           </div>
         )}
       </AnimatePresence>
-
-      {/* Floating Action Button */}
-      <button 
-        onClick={() => {
-          setEditingId(null);
-          setFormData({ name: '', rg: '', phone: '', birthDate: '1990-01-01', transport: 'Carro', installments: 1, dueDay: 10, observation: '', isPaid: false, startMonth: new Date().toISOString().substring(0, 7), dependents: [] });
-          setShowForm(true);
-        }}
-        className="fixed bottom-24 right-6 w-14 h-14 bg-indigo-600 text-white rounded-2xl shadow-2xl shadow-indigo-900/40 flex items-center justify-center z-40 active:scale-90 transition-transform hover:bg-indigo-500 md:bottom-10"
-      >
-        <Plus size={28} />
-      </button>
     </div>
   );
 };

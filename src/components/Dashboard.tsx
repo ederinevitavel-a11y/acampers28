@@ -1,27 +1,113 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { formatCurrency, cn, formatDate } from '../lib/utils';
-import { 
-  DollarSign, Bell, Rocket, Home, Users, 
-  Car, TrendingUp, AlertTriangle, CheckCircle2,
-  ChevronRight, BarChart3, Target, AlertCircle,
-  Sparkles, Plus, Trash2, Calendar, Edit3, PiggyBank,
-  CreditCard, ArrowUpRight, Activity, ClipboardList, Info
+import {
+  DollarSign, Bell, Bus, Users, Car, TrendingUp, AlertTriangle,
+  CheckCircle2, BarChart3, Target, AlertCircle, Plus, Trash2,
+  Calendar, Edit3, Wallet, CreditCard, Activity, ShieldCheck,
+  PieChart as PieChartIcon, Layers, Clock, ArrowUpRight, ArrowDownRight,
+  Compass, Check, X, Landmark, Sparkles, Tag, FileText
 } from 'lucide-react';
 import { useConsolidatedData } from '../hooks/useConsolidatedData';
+import { CampEvent } from '../types';
 import { motion } from 'motion/react';
-import { 
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, 
-  PieChart, Pie, Cell, AreaChart, Area
+import {
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
+  PieChart, Pie, Cell, AreaChart, Area, LineChart, Line, ComposedChart, Legend
 } from 'recharts';
 import { collection, addDoc, doc, updateDoc, deleteDoc } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { exportIntelligencePdf } from '../lib/intelligencePdf';
+import { useTheme } from '../contexts/ThemeContext';
+
+const YIELD_CATEGORY = 'Rendimento da Conta';
+const OUTFLOW_CATEGORY = 'Saída / Empréstimo';
+
+const EVENT_CATEGORIES = [
+  'Conecta',
+  'Sabor Central',
+  'Brasa e Graça',
+  YIELD_CATEGORY,
+  OUTFLOW_CATEGORY,
+];
+
+const MONTH_NAMES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+
+const formatMonthShort = (ym: string) => {
+  if (!ym || !ym.includes('-')) return ym;
+  const [y, m] = ym.split('-');
+  const idx = parseInt(m, 10) - 1;
+  return `${MONTH_NAMES[idx] || m}/${y.slice(2)}`;
+};
+
+const formatCompactCurrency = (val: number) => {
+  if (Math.abs(val) >= 1000) {
+    return `R$${(val / 1000).toFixed(val % 1000 === 0 ? 0 : 1)}k`;
+  }
+  return `R$${val}`;
+};
+
+interface TooltipPayloadItem {
+  name?: string;
+  value?: number;
+  color?: string;
+  dataKey?: string;
+  payload?: Record<string, unknown>;
+}
+
+const ExecutiveTooltip = ({
+  active,
+  payload,
+  label,
+  isCurrency = true,
+  labelFormatter,
+}: {
+  active?: boolean;
+  payload?: TooltipPayloadItem[];
+  label?: string;
+  isCurrency?: boolean;
+  labelFormatter?: (l: string) => string;
+}) => {
+  if (!active || !payload || payload.length === 0) return null;
+  const displayLabel = label ? (labelFormatter ? labelFormatter(label) : label) : '';
+
+  return (
+    <div className="bg-slate-900 dark:bg-slate-950/95 text-white rounded-xl px-3.5 py-2.5 shadow-xl dark:shadow-black/60 border border-slate-700/80 dark:border-slate-700 text-xs">
+      {displayLabel && (
+        <p className="font-bold text-slate-300 uppercase tracking-wider text-[10px] mb-1.5 border-b border-slate-800 pb-1">
+          {displayLabel}
+        </p>
+      )}
+      <div className="space-y-1">
+        {payload.map((entry, idx) => (
+          <div key={idx} className="flex items-center justify-between gap-4">
+            <span className="flex items-center gap-1.5 text-slate-300 font-medium">
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: entry.color || '#3B82F6' }}
+              />
+              {entry.name}:
+            </span>
+            <span className="font-mono font-semibold text-white tabular-nums">
+              {isCurrency ? formatCurrency(Number(entry.value || 0)) : entry.value}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
 
 const Dashboard: React.FC = () => {
-  const { installments, participants, campExpenses = [], loading, error } = useConsolidatedData();
+  const { installments, participants, campExpenses = [], campEvents = [], loading, error } = useConsolidatedData();
+  const { isDark } = useTheme();
+  const chartGridStroke = isDark ? '#1E293B' : '#E2E8F0';
+  const chartTickColor = isDark ? '#94A3B8' : '#64748B';
+  const chartCategoryColor = isDark ? '#CBD5E1' : '#334155';
+  const chartEmptyTrackColor = isDark ? '#1E293B' : '#E2E8F0';
+  const seededExpensesRef = useRef(false);
 
   // Camp Date: Jan 29, 2028
-  const CAMP_DATE = new Date('2028-01-29T00:00:00');
-  const DEPARTURE_DATE = new Date('2028-01-28T19:00:00');
+  const CAMP_DATE = useMemo(() => new Date('2028-01-29T00:00:00'), []);
   const today = useMemo(() => {
     const d = new Date();
     d.setHours(0, 0, 0, 0);
@@ -42,9 +128,26 @@ const Dashboard: React.FC = () => {
   });
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
-  // Seeding logic for camp expenses matching the uploaded image exactly
+  // States for Eventos Realizados (Geração de Caixa)
+  const [showEventForm, setShowEventForm] = useState(false);
+  const [editingEventId, setEditingEventId] = useState<string | null>(null);
+  const [eventForm, setEventForm] = useState({
+    name: '',
+    category: 'Conecta',
+    date: new Date().toISOString().split('T')[0],
+    grossRevenue: '',
+    totalExpense: '',
+    observation: '',
+  });
+  const [eventFormError, setEventFormError] = useState('');
+  const [savingEvent, setSavingEvent] = useState(false);
+  const [deleteEventConfirmId, setDeleteEventConfirmId] = useState<string | null>(null);
+  const [eventCategoryFilter, setEventCategoryFilter] = useState<string>('todos');
+
+  // Seeding logic for camp expenses matching existing schema (guarded against concurrent mounts)
   useEffect(() => {
-    if (!loading && campExpenses.length === 0) {
+    if (!loading && campExpenses.length === 0 && !seededExpensesRef.current) {
+      seededExpensesRef.current = true;
       const DEFAULT_EXPENSES = [
         { installmentNumber: 1, dueDate: '2026-07-10', amount: 3500, isPaid: false },
         { installmentNumber: 2, dueDate: '2027-01-10', amount: 5000, isPaid: false },
@@ -67,7 +170,7 @@ const Dashboard: React.FC = () => {
         try {
           await addDoc(colRef, {
             ...exp,
-            timestamp: Date.now() - (15 - exp.installmentNumber) * 1000 // preserve order
+            timestamp: Date.now() - (15 - exp.installmentNumber) * 1000
           });
         } catch (e) {
           console.error("Erro ao inicializar despesa:", e);
@@ -88,7 +191,7 @@ const Dashboard: React.FC = () => {
     }
   };
 
-  const startEditExpense = (exp: any) => {
+  const startEditExpense = (exp: { id: string; dueDate: string; amount: number; observation?: string }) => {
     setEditingExpenseId(exp.id);
     setEditForm({
       dueDate: exp.dueDate,
@@ -139,6 +242,128 @@ const Dashboard: React.FC = () => {
     }
   };
 
+  // Handlers for Eventos, Rendimentos & Movimentações de Caixa
+  const openNewEventForm = (presetCategory = 'Conecta') => {
+    setEditingEventId(null);
+    setEventForm({
+      name: '',
+      category: presetCategory,
+      date: new Date().toISOString().split('T')[0],
+      grossRevenue: presetCategory === OUTFLOW_CATEGORY ? '0' : '',
+      totalExpense: presetCategory === YIELD_CATEGORY ? '0' : '',
+      observation: '',
+    });
+    setEventFormError('');
+    setShowEventForm(true);
+  };
+
+  const startEditEvent = (ev: CampEvent) => {
+    setEditingEventId(ev.id);
+    setEventForm({
+      name: ev.name || '',
+      category: ev.category || 'Conecta',
+      date: ev.date || new Date().toISOString().split('T')[0],
+      grossRevenue: String(ev.grossRevenue ?? 0),
+      totalExpense: String(ev.totalExpense ?? 0),
+      observation: ev.observation || '',
+    });
+    setEventFormError('');
+    setShowEventForm(true);
+  };
+
+  const handleSaveEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = eventForm.name.trim().slice(0, 120);
+    if (!trimmedName) {
+      setEventFormError('Informe a descrição do lançamento.');
+      return;
+    }
+    if (!eventForm.date || eventForm.date.length !== 10) {
+      setEventFormError('Informe uma data válida.');
+      return;
+    }
+    const isOutflow = eventForm.category === OUTFLOW_CATEGORY;
+    const gross = eventForm.grossRevenue === '' ? (isOutflow ? 0 : NaN) : parseFloat(eventForm.grossRevenue);
+    const expense = eventForm.totalExpense === '' ? 0 : parseFloat(eventForm.totalExpense);
+
+    if (isNaN(gross) || gross < 0) {
+      setEventFormError('Informe um valor de entrada válido (maior ou igual a zero).');
+      return;
+    }
+    if (isNaN(expense) || expense < 0) {
+      setEventFormError('Informe um valor de custo/saída válido (maior ou igual a zero).');
+      return;
+    }
+    if (isOutflow && expense <= 0 && gross === 0) {
+      setEventFormError('Informe o valor da saída paga (ex.: 5000).');
+      return;
+    }
+
+    const netCash = Number((gross - expense).toFixed(2));
+    const trimmedObs = eventForm.observation.trim().slice(0, 300);
+    const trimmedCategory = (eventForm.category || 'Conecta').trim().slice(0, 50);
+
+    setSavingEvent(true);
+    setEventFormError('');
+
+    try {
+      const payload: Record<string, unknown> = {
+        name: trimmedName,
+        category: trimmedCategory,
+        date: eventForm.date,
+        grossRevenue: Number(gross.toFixed(2)),
+        totalExpense: Number(expense.toFixed(2)),
+        netCash,
+      };
+      if (trimmedObs) {
+        payload.observation = trimmedObs;
+      } else if (editingEventId) {
+        payload.observation = '';
+      }
+
+      if (editingEventId) {
+        const existingEvent = campEvents.find(ev => ev.id === editingEventId);
+        await updateDoc(doc(db, 'camp_events', editingEventId), {
+          ...payload,
+          timestamp: existingEvent?.timestamp ?? Date.now(),
+        });
+      } else {
+        await addDoc(collection(db, 'camp_events'), {
+          ...payload,
+          timestamp: Date.now(),
+        });
+      }
+
+      setShowEventForm(false);
+      setEditingEventId(null);
+    } catch (err: unknown) {
+      try {
+        handleFirestoreError(
+          err,
+          editingEventId ? OperationType.UPDATE : OperationType.CREATE,
+          editingEventId ? `camp_events/${editingEventId}` : 'camp_events'
+        );
+      } catch (wrappedErr) {
+        setEventFormError(wrappedErr instanceof Error ? wrappedErr.message : 'Erro ao salvar evento no Firestore.');
+      }
+    } finally {
+      setSavingEvent(false);
+    }
+  };
+
+  const handleDeleteEvent = async (id: string) => {
+    try {
+      await deleteDoc(doc(db, 'camp_events', id));
+      setDeleteEventConfirmId(null);
+    } catch (err: unknown) {
+      try {
+        handleFirestoreError(err, OperationType.DELETE, `camp_events/${id}`);
+      } catch (wrappedErr) {
+        console.error('Erro ao excluir evento:', wrappedErr);
+      }
+    }
+  };
+
   const calculateAge = (birthDateStr: string) => {
     if (!birthDateStr) return 0;
     const birthDate = new Date(birthDateStr);
@@ -156,7 +381,15 @@ const Dashboard: React.FC = () => {
     return 'Inteira';
   };
 
-  // Data Processing
+  const getPersonTicketValue = (type: string, transport: string) => {
+    if (type === 'Isento') return 0;
+    if (transport === 'Ônibus') {
+      return type === 'Inteira' ? 792 : 396;
+    }
+    return type === 'Inteira' ? 648 : 324;
+  };
+
+  // Comprehensive Data Processing
   const analytics = useMemo(() => {
     const breakdown = {
       inteira: 0,
@@ -164,15 +397,24 @@ const Dashboard: React.FC = () => {
       isento: 0,
       onibus: 0,
       carro: 0,
-      numCarros: 0
+      numCarros: 0,
+      inteiraRevenue: 0,
+      meiaRevenue: 0,
+      dependentsCount: 0
     };
 
     participants.forEach(p => {
-      // Use stored paymentType if available, fallback to age calculation
       const type = p.paymentType || getType(calculateAge(p.birthDate));
-      if (type === 'Inteira') breakdown.inteira++;
-      else if (type === 'Meia') breakdown.meia++;
-      else breakdown.isento++;
+      const pVal = getPersonTicketValue(type, p.transport);
+      if (type === 'Inteira') {
+        breakdown.inteira++;
+        breakdown.inteiraRevenue += pVal;
+      } else if (type === 'Meia') {
+        breakdown.meia++;
+        breakdown.meiaRevenue += pVal;
+      } else {
+        breakdown.isento++;
+      }
 
       if (p.transport === 'Ônibus') breakdown.onibus++;
       else if (p.transport === 'Carro') {
@@ -181,24 +423,47 @@ const Dashboard: React.FC = () => {
       }
 
       p.dependents?.forEach(d => {
+        breakdown.dependentsCount++;
         const dType = d.paymentType || getType(calculateAge(d.birthDate));
-        if (dType === 'Inteira') breakdown.inteira++;
-        else if (dType === 'Meia') breakdown.meia++;
-        else breakdown.isento++;
+        const dVal = getPersonTicketValue(dType, p.transport);
+        if (dType === 'Inteira') {
+          breakdown.inteira++;
+          breakdown.inteiraRevenue += dVal;
+        } else if (dType === 'Meia') {
+          breakdown.meia++;
+          breakdown.meiaRevenue += dVal;
+        } else {
+          breakdown.isento++;
+        }
 
         if (p.transport === 'Ônibus') breakdown.onibus++;
         else if (p.transport === 'Carro') breakdown.carro++;
       });
     });
 
-    const totalCollected = installments.reduce((acc, curr) => acc + (curr.paidAmount || (curr.isPaid ? curr.amount : 0)), 0);
-    const totalExpected = installments.reduce((acc, curr) => acc + curr.amount, 0);
-    const collectionProgress = (totalCollected / (totalExpected || 1)) * 100;
+    const installmentsCollected = installments.reduce((acc, curr) => acc + (curr.paidAmount || (curr.isPaid ? curr.amount : 0)), 0);
+    const installmentsExpected = installments.reduce((acc, curr) => acc + curr.amount, 0);
+    const eventsNetCash = campEvents.reduce((acc, curr) => acc + (curr.netCash || 0), 0);
+    const eventsOnlyNetCash = campEvents
+      .filter(ev => ev.category !== YIELD_CATEGORY && ev.category !== OUTFLOW_CATEGORY)
+      .reduce((acc, curr) => acc + (curr.netCash || 0), 0);
+    const yieldsNetCash = campEvents
+      .filter(ev => ev.category === YIELD_CATEGORY)
+      .reduce((acc, curr) => acc + (curr.netCash || 0), 0);
+    const outflowsNetCash = campEvents
+      .filter(ev => ev.category === OUTFLOW_CATEGORY)
+      .reduce((acc, curr) => acc + (curr.netCash || 0), 0);
 
-    const monthlyData: { [key: string]: { month: string, collected: number, expected: number } } = {};
+    const totalCollected = installmentsCollected + eventsNetCash;
+    const totalExpected = installmentsExpected + eventsNetCash;
+    const totalPending = Math.max(0, installmentsExpected - installmentsCollected);
+    const collectionProgress = totalExpected > 0 ? (totalCollected / totalExpected) * 100 : 0;
+
+    const monthlyData: Record<string, { month: string; collected: number; expected: number; gap: number }> = {};
     installments.forEach(inst => {
+      if (!inst.month) return;
       if (!monthlyData[inst.month]) {
-        monthlyData[inst.month] = { month: inst.month, collected: 0, expected: 0 };
+        monthlyData[inst.month] = { month: inst.month, collected: 0, expected: 0, gap: 0 };
       }
       monthlyData[inst.month].expected += inst.amount;
       if (inst.isPaid) {
@@ -208,40 +473,137 @@ const Dashboard: React.FC = () => {
       }
     });
 
-    const flowChartData = Object.values(monthlyData).sort((a, b) => a.month.localeCompare(b.month));
+    campEvents.forEach(ev => {
+      if (ev.category === OUTFLOW_CATEGORY || (ev.netCash || 0) < 0) return;
+      const m = ev.date ? ev.date.slice(0, 7) : '';
+      if (!m) return;
+      if (!monthlyData[m]) {
+        monthlyData[m] = { month: m, collected: 0, expected: 0, gap: 0 };
+      }
+      monthlyData[m].expected += ev.netCash || 0;
+      monthlyData[m].collected += ev.netCash || 0;
+    });
+
+    const flowChartData = Object.values(monthlyData)
+      .sort((a, b) => a.month.localeCompare(b.month))
+      .map(item => ({
+        ...item,
+        gap: Math.max(0, item.expected - item.collected)
+      }));
 
     const ageData = [
-      { name: 'Inteira', value: breakdown.inteira, color: '#A855F7' },
-      { name: 'Meia', value: breakdown.meia, color: '#38BDF8' },
-      { name: 'Isento', value: breakdown.isento, color: '#10B981' }
+      { name: 'Inteira', value: breakdown.inteira, revenue: breakdown.inteiraRevenue, color: '#2563EB' },
+      { name: 'Meia', value: breakdown.meia, revenue: breakdown.meiaRevenue, color: '#0EA5E9' },
+      { name: 'Isento', value: breakdown.isento, revenue: 0, color: '#10B981' }
     ];
 
     const todayStart = new Date(today);
-    todayStart.setHours(0,0,0,0);
+    todayStart.setHours(0, 0, 0, 0);
 
-    const paidCount = participants.filter(p => p.isPaid || (p.totalValue === 0)).length;
-    
-    const overdueCount = participants.filter(p => {
-      if (p.isPaid || p.totalValue === 0) return false;
-      return installments.some(inst => 
-        inst.participantId === p.id && 
-        !inst.isPaid && 
-        new Date(inst.dueDate + 'T12:00:00') < todayStart
+    let paidCount = 0;
+    let overdueCount = 0;
+    let onTrackCount = 0;
+    let exemptCount = 0;
+    let totalOverdueAmount = 0;
+    let overdueInstallmentsCount = 0;
+
+    participants.forEach(p => {
+      if (!p.totalValue || p.totalValue === 0) {
+        exemptCount++;
+        paidCount++;
+        return;
+      }
+      if (p.isPaid) {
+        paidCount++;
+        return;
+      }
+      const overdueInsts = installments.filter(inst =>
+        inst.participantId === p.id &&
+        !inst.isPaid &&
+        new Date((inst.dueDate || `${inst.month}-10`) + 'T12:00:00') < todayStart
       );
-    }).length;
+      if (overdueInsts.length > 0) {
+        overdueCount++;
+        overdueInstallmentsCount += overdueInsts.length;
+        totalOverdueAmount += overdueInsts.reduce(
+          (sum, inst) => sum + Math.max(0, inst.amount - (inst.paidAmount || 0)),
+          0
+        );
+      } else {
+        onTrackCount++;
+      }
+    });
+
+    const complianceData = [
+      { name: 'Quitados', count: paidCount - exemptCount, color: '#059669' },
+      { name: 'Em Dia', count: onTrackCount, color: '#2563EB' },
+      { name: 'Em Atraso', count: overdueCount, color: '#DC2626' },
+      { name: 'Isentos', count: exemptCount, color: '#64748B' }
+    ].filter(d => d.count > 0 || participants.length === 0);
+
+    const transportChartData = [
+      { name: 'Ônibus', passageiros: breakdown.onibus, color: '#2563EB' },
+      { name: 'Carro Próprio', passageiros: breakdown.carro, color: '#059669' }
+    ];
 
     return {
       breakdown,
+      installmentsCollected,
+      installmentsExpected,
+      eventsNetCash,
+      eventsOnlyNetCash,
+      yieldsNetCash,
+      outflowsNetCash,
       totalCollected,
       totalExpected,
+      totalPending,
+      totalOverdueAmount,
+      overdueInstallmentsCount,
       collectionProgress,
       flowChartData,
       ageData,
+      complianceData,
+      transportChartData,
       overdueCount,
       paidCount,
-      totalInscritos: participants.length + participants.reduce((acc, curr) => acc + (curr.dependents?.length || 0), 0)
+      onTrackCount,
+      exemptCount,
+      totalTitulares: participants.length,
+      totalInscritos: participants.length + breakdown.dependentsCount
     };
-  }, [participants, installments, today]);
+  }, [participants, installments, campEvents, today]);
+
+  const eventsAnalytics = useMemo(() => {
+    const sortedEvents = [...campEvents].sort((a, b) => {
+      const dateCmp = (b.date || '').localeCompare(a.date || '');
+      if (dateCmp !== 0) return dateCmp;
+      return (b.timestamp || 0) - (a.timestamp || 0);
+    });
+
+    const totalGross = sortedEvents.reduce((acc, ev) => acc + (ev.grossRevenue || 0), 0);
+    const totalCost = sortedEvents.reduce((acc, ev) => acc + (ev.totalExpense || 0), 0);
+    const totalNetCash = sortedEvents.reduce((acc, ev) => acc + (ev.netCash || 0), 0);
+
+    const byCategoryMap: Record<string, { category: string; netCash: number; count: number }> = {};
+    sortedEvents.forEach(ev => {
+      const cat = ev.category || 'Outro';
+      if (!byCategoryMap[cat]) {
+        byCategoryMap[cat] = { category: cat, netCash: 0, count: 0 };
+      }
+      byCategoryMap[cat].netCash += ev.netCash || 0;
+      byCategoryMap[cat].count += 1;
+    });
+
+    const categoryBreakdown = Object.values(byCategoryMap).sort((a, b) => b.netCash - a.netCash);
+
+    return {
+      sortedEvents,
+      totalGross,
+      totalCost,
+      totalNetCash,
+      categoryBreakdown,
+    };
+  }, [campEvents]);
 
   const expensesAnalytics = useMemo(() => {
     const sortedExpenses = [...campExpenses].sort((a, b) => {
@@ -260,39 +622,113 @@ const Dashboard: React.FC = () => {
       .filter(e => !e.isPaid)
       .sort((a, b) => a.dueDate.localeCompare(b.dueDate))[0] || null;
 
+    const expenseScheduleChart = sortedExpenses.map(exp => ({
+      label: `P${exp.installmentNumber}`,
+      month: exp.dueDate ? exp.dueDate.slice(0, 7) : '',
+      pago: exp.isPaid ? exp.amount : 0,
+      aPagar: exp.isPaid ? 0 : exp.amount,
+      total: exp.amount
+    }));
+
     return {
       sortedExpenses,
       totalToPay,
       totalPaid,
       totalPending,
       paidPercentage,
-      upcomingUnpaid
+      upcomingUnpaid,
+      expenseScheduleChart
     };
   }, [campExpenses]);
 
+  // Cumulative Cash Flow vs Cumulative Camp Expenses & Cash Outflows over timeline
+  const cumulativeProjectionData = useMemo(() => {
+    const allMonthsSet = new Set<string>();
+    analytics.flowChartData.forEach(d => allMonthsSet.add(d.month));
+    expensesAnalytics.sortedExpenses.forEach(e => {
+      if (e.dueDate && e.dueDate.length >= 7) {
+        allMonthsSet.add(e.dueDate.slice(0, 7));
+      }
+    });
+    campEvents.forEach(ev => {
+      if ((ev.category === OUTFLOW_CATEGORY || (ev.netCash || 0) < 0) && ev.date && ev.date.length >= 7) {
+        allMonthsSet.add(ev.date.slice(0, 7));
+      }
+    });
+
+    const sortedMonths = Array.from(allMonthsSet).sort();
+    const inflowMap = new Map<string, (typeof analytics.flowChartData)[number]>(
+      analytics.flowChartData.map(d => [d.month, d])
+    );
+    const expenseByMonth: Record<string, number> = {};
+    expensesAnalytics.sortedExpenses.forEach(e => {
+      const m = e.dueDate ? e.dueDate.slice(0, 7) : '';
+      if (m) expenseByMonth[m] = (expenseByMonth[m] || 0) + e.amount;
+    });
+    campEvents.forEach(ev => {
+      if (ev.category === OUTFLOW_CATEGORY || (ev.netCash || 0) < 0) {
+        const m = ev.date ? ev.date.slice(0, 7) : '';
+        if (m) expenseByMonth[m] = (expenseByMonth[m] || 0) + Math.abs(ev.netCash || 0);
+      }
+    });
+
+    let cumExpected = 0;
+    let cumCollected = 0;
+    let cumExpenses = 0;
+
+    return sortedMonths.map(m => {
+      const inflow = inflowMap.get(m);
+      cumExpected += inflow?.expected || 0;
+      cumCollected += inflow?.collected || 0;
+      cumExpenses += expenseByMonth[m] || 0;
+      return {
+        month: m,
+        receitaAcumuladaPrevista: cumExpected,
+        caixaAcumuladoRecebido: cumCollected,
+        custoSitioAcumulado: cumExpenses
+      };
+    });
+  }, [analytics.flowChartData, expensesAnalytics.sortedExpenses, campEvents]);
+
   const BUS_CAPACITY = 46;
   const busesNeeded = Math.ceil(analytics.breakdown.onibus / BUS_CAPACITY);
-  const busOccupancyRate = (analytics.breakdown.onibus / (busesNeeded * BUS_CAPACITY || 1)) * 100;
+  const busOccupancyRate = busesNeeded > 0
+    ? (analytics.breakdown.onibus / (busesNeeded * BUS_CAPACITY)) * 100
+    : 0;
+  const freeBusSeats = Math.max(0, (busesNeeded * BUS_CAPACITY) - analytics.breakdown.onibus);
+
+  const projectedBalance = analytics.totalExpected - expensesAnalytics.totalToPay;
+  const currentCashVsPaid = analytics.totalCollected - expensesAnalytics.totalPaid;
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-screen bg-black">
-        <div className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
+      <div className="space-y-6 animate-pulse">
+        <div className="h-24 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800" />
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+          {[...Array(5)].map((_, i) => (
+            <div key={i} className="h-28 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800" />
+          ))}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="h-80 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800" />
+          <div className="h-80 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800" />
+        </div>
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="flex flex-col items-center justify-center h-screen bg-black p-4 text-center">
-        <div className="w-16 h-16 bg-red-950 text-red-400 rounded-full flex items-center justify-center mb-6">
-          <AlertTriangle size={32} />
+      <div className="flex flex-col items-center justify-center min-h-[60vh] p-6 text-center bg-white dark:bg-slate-900 rounded-2xl border border-rose-200 dark:border-rose-800/70">
+        <div className="w-14 h-14 bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 rounded-2xl flex items-center justify-center mb-4 border border-rose-200 dark:border-rose-800/70">
+          <AlertTriangle size={28} />
         </div>
-        <h2 className="text-xl font-bold text-white mb-2">Erro de Conexão</h2>
-        <p className="text-slate-400 max-w-md mb-6">{error}</p>
-        <button 
+        <h2 className="text-xl font-bold text-slate-900 dark:text-slate-50 mb-2">Erro de Conexão</h2>
+        <p className="text-slate-600 dark:text-slate-300 max-w-md mb-6 text-sm">{error}</p>
+        <button
+          type="button"
           onClick={() => window.location.reload()}
-          className="bg-slate-800 hover:bg-slate-700 text-white px-6 py-2 rounded-xl transition-colors"
+          className="bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white font-semibold px-6 py-2.5 rounded-xl transition-colors cursor-pointer"
         >
           Tentar Novamente
         </button>
@@ -310,809 +746,1857 @@ const Dashboard: React.FC = () => {
   }).map(inst => ({
     id: inst.id,
     name: inst.participantName,
-    amount: inst.amount,
+    amount: Math.max(0, inst.amount - (inst.paidAmount || 0)),
     dueDate: inst.dueDate,
     label: `Parcela ${inst.month}`,
-    project: 'Acampamento'
+    isOverdue: new Date(inst.dueDate + 'T12:00:00') < today
   })).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 
+  const handleExportIntelligencePDF = () => {
+    exportIntelligencePdf({
+      daysRemaining,
+      analytics,
+      cumulativeProjectionData,
+      expensesAnalytics,
+      eventsAnalytics,
+      pendingCollections,
+      projectedBalance,
+      currentCashVsPaid,
+      busesNeeded,
+      busOccupancyRate,
+      freeBusSeats,
+    });
+  };
+
   return (
-    <div className="space-y-4 sm:space-y-6 pb-24 md:pt-10 max-w-7xl mx-auto overflow-hidden px-1 sm:px-0">
-      {/* Header */}
-      <header className="px-4 sm:px-6 py-4 sm:py-8 flex flex-col md:flex-row justify-between items-center md:items-center gap-6">
-        <div className="w-full text-center md:text-left">
-          <div className="flex items-center justify-center md:justify-start gap-3 mb-1">
-            <div className="w-10 h-10 rounded-2xl bg-blue-600 flex items-center justify-center shadow-lg shadow-blue-900/20">
-              <TrendingUp className="text-white" size={24} />
+    <div className="space-y-6">
+      {/* Executive Page Header */}
+      <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none flex flex-col lg:flex-row justify-between items-start lg:items-center gap-5">
+        <div className="flex items-start sm:items-center gap-4">
+          <div className="w-12 h-12 rounded-2xl bg-slate-900 dark:bg-slate-800 border border-transparent dark:border-slate-700 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <TrendingUp size={22} className="text-blue-400" />
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-slate-50 tracking-tight">
+                Intelligence & Visão Executiva
+              </h1>
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200/80 dark:border-blue-800/70">
+                <Compass size={12} />
+                Acampa 2028
+              </span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-black text-white tracking-normal uppercase">Intelligence</h1>
-          </div>
-          <p className="text-[10px] sm:text-sm font-bold text-slate-400 ml-1 uppercase tracking-widest">Painel Analítico</p>
-        </div>
-        
-        <div className="flex items-center justify-between w-full md:w-auto gap-4 bg-slate-900/50 p-4 rounded-3xl border border-slate-800 backdrop-blur-md">
-          <div className="flex flex-col items-center md:items-start flex-1 md:flex-none px-4">
-            <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest leading-none mb-1">Acampa 28</p>
-            <p className="text-[9px] font-bold text-slate-400 uppercase tracking-[0.2em] mb-1.5">Faltam</p>
-            <div className="flex items-baseline gap-1.5">
-              <span className="text-3xl sm:text-4xl font-black text-blue-500 tracking-tight leading-none">{daysRemaining}</span>
-              <span className="text-[10px] font-bold text-slate-300 uppercase">Dias</span>
-            </div>
-          </div>
-        </div>
-      </header>
-
-      {/* New Stats Bento Section */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-6 px-4 sm:px-6 mb-8">
-        <div className="md:col-span-3 bg-slate-900 rounded-3xl p-5 sm:p-6 border border-slate-800 shadow-xl flex flex-row md:flex-col items-center md:items-start justify-between min-h-[100px] md:min-h-0">
-          <div className="flex flex-col md:items-start">
-            <span className="text-[10px] font-black text-indigo-400 uppercase tracking-[0.2em] block leading-normal mb-1">Acampers</span>
-            <p className="text-4xl sm:text-5xl font-black text-white tracking-tight leading-tight">{analytics.totalInscritos}</p>
-          </div>
-          <div className="flex flex-col items-end md:items-start md:mt-4">
-            <Users size={20} className="text-indigo-400/50 mb-1" />
-            <p className="text-[9px] font-bold text-slate-500 uppercase tracking-widest leading-tight">Base de Dados Total</p>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
+              Consolidado financeiro, projeção de caixa, adimplência e operação logística até 01/2028.
+            </p>
           </div>
         </div>
 
-        <div className="md:col-span-6 bg-slate-900 rounded-3xl p-5 sm:p-6 border border-slate-800 shadow-xl overflow-hidden">
-           <div className="flex items-center justify-between mb-4">
-             <span className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">Financeiro</span>
-             <Target className="text-blue-400" size={14} />
-           </div>
-           <div className="grid grid-cols-3 gap-2 sm:gap-3">
-             <div className="bg-black/30 p-3 sm:p-4 rounded-2xl border border-slate-800/50 text-center">
-               <p className="text-xl sm:text-2xl font-black text-fuchsia-500">{analytics.breakdown.inteira}</p>
-               <p className="text-[8px] sm:text-[9px] font-bold text-slate-500 uppercase mt-1">Inteiras</p>
-             </div>
-             <div className="bg-black/30 p-3 sm:p-4 rounded-2xl border border-slate-800/50 text-center">
-               <p className="text-xl sm:text-2xl font-black text-sky-500">{analytics.breakdown.meia}</p>
-               <p className="text-[8px] sm:text-[9px] font-bold text-slate-500 uppercase mt-1">Meias</p>
-             </div>
-             <div className="bg-black/30 p-3 sm:p-4 rounded-2xl border border-slate-800/50 text-center">
-               <p className="text-xl sm:text-2xl font-black text-emerald-500">{analytics.breakdown.isento}</p>
-               <p className="text-[8px] sm:text-[9px] font-bold text-slate-500 uppercase mt-1">Isentos</p>
-             </div>
-           </div>
-        </div>
+        <div className="w-full lg:w-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <button
+            type="button"
+            onClick={handleExportIntelligencePDF}
+            className="min-h-[42px] px-4 py-2 rounded-xl bg-white dark:bg-slate-800/90 hover:bg-rose-50 dark:hover:bg-rose-950/60 border border-slate-200 dark:border-slate-700 hover:border-rose-200 dark:hover:border-rose-800/70 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-xs cursor-pointer shrink-0 whitespace-nowrap"
+            title="Exportar relatório completo da aba Intelligence em PDF"
+          >
+            <FileText size={16} />
+            <span>Exportar PDF</span>
+          </button>
 
-        <div className="md:col-span-3 grid grid-cols-2 md:grid-cols-1 gap-4 sm:gap-6">
-          <div className="bg-emerald-950/20 rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-emerald-900/30 flex items-center justify-between">
-            <div className="overflow-hidden">
-              <p className="text-[9px] sm:text-[10px] font-black text-emerald-500 uppercase tracking-widest mb-1 truncate">Pagos</p>
-              <p className="text-2xl sm:text-3xl font-black text-white leading-none">{analytics.paidCount}</p>
-            </div>
-            <CheckCircle2 size={18} className="text-emerald-500 shrink-0 ml-2" />
-          </div>
-          <div className="bg-rose-950/20 rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-rose-900/30 flex items-center justify-between">
-            <div className="overflow-hidden">
-              <p className="text-[9px] sm:text-[10px] font-black text-rose-500 uppercase tracking-widest mb-1 truncate">Atrasos</p>
-              <p className="text-2xl sm:text-3xl font-black text-white leading-none">{analytics.overdueCount}</p>
-            </div>
-            <AlertCircle size={18} className="text-rose-500 shrink-0 ml-2" />
-          </div>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 px-4 sm:px-6">
-        
-        {/* Collection Progress */}
-        <div className="lg:col-span-2 bg-slate-900 rounded-3xl sm:rounded-[32px] p-5 sm:p-8 border border-slate-800 shadow-xl relative overflow-hidden flex flex-col justify-between min-h-[250px] sm:min-h-[300px]">
-          <div className="relative z-10 h-full flex flex-col">
-            <div className="flex justify-between items-start mb-4 sm:mb-6">
+          <div className="w-full sm:w-auto flex items-center justify-between sm:justify-end gap-4 bg-slate-50 dark:bg-slate-800/70 border border-slate-200/90 dark:border-slate-700/80 rounded-xl px-4 py-3">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-lg bg-blue-600/10 dark:bg-blue-500/20 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <Clock size={18} />
+              </div>
               <div>
-                <h3 className="text-lg sm:text-xl font-black text-white uppercase tracking-tight flex items-center gap-2">
-                  <Target className="text-emerald-400" size={20} />
-                  Financeiro
-                </h3>
-                <p className="text-[10px] font-bold text-slate-400 mt-0.5 uppercase tracking-widest">Progresso de Arrecadação</p>
-              </div>
-              <div className="bg-emerald-500/10 text-emerald-400 px-3 py-1.5 rounded-xl font-black text-xs border border-emerald-500/10">
-                {analytics.collectionProgress.toFixed(1)}%
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider leading-none">
+                  Contagem Regressiva
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Saída: 28/01/2028 às 19h</p>
               </div>
             </div>
+            <div className="text-right pl-3 border-l border-slate-200 dark:border-slate-700">
+              <span className="text-2xl sm:text-3xl font-extrabold font-mono text-slate-900 dark:text-slate-50 tabular-nums leading-none">
+                {daysRemaining}
+              </span>
+              <span className="block text-[10px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400 mt-0.5">
+                dias restantes
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
 
-            <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-8 flex-1">
-              <div className="relative w-28 h-28 sm:w-40 sm:h-40 shrink-0">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={[
-                        { value: analytics.totalCollected },
-                        { value: Math.max(0, analytics.totalExpected - analytics.totalCollected) }
-                      ]}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={40}
-                      outerRadius={55}
-                      startAngle={90}
-                      endAngle={450}
-                      paddingAngle={0}
-                      dataKey="value"
-                      stroke="none"
-                    >
-                      <Cell fill="#10B981" />
-                      <Cell fill="#1E293B" />
-                    </Pie>
-                  </PieChart>
-                </ResponsiveContainer>
-                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                  <span className="text-[9px] font-black text-slate-500 uppercase">Meta</span>
-                  <span className="text-base sm:text-lg font-black text-white">{formatCurrency(analytics.totalExpected)}</span>
-                </div>
-              </div>
+      {/* Executive KPI Strip */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+        {/* KPI 1: Acampers */}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none flex flex-col justify-between min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">Total de Acampers</span>
+            <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <Users size={16} />
+            </div>
+          </div>
+          <div className="my-auto py-3">
+            <p className="text-5xl sm:text-6xl font-black font-mono text-slate-900 dark:text-slate-50 tabular-nums tracking-tight leading-none">
+              {analytics.totalInscritos}
+            </p>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums leading-snug">
+            {analytics.totalTitulares} titulares · {analytics.breakdown.dependentsCount} dependentes
+          </p>
+        </div>
 
-              <div className="flex-1 space-y-3 w-full">
-                <div className="bg-black/40 p-4 rounded-2xl border border-slate-800/50">
-                  <p className="text-[9px] font-black text-slate-500 uppercase mb-1">Arrecadado</p>
-                  <p className="text-xl sm:text-2xl font-black text-white leading-tight">{formatCurrency(analytics.totalCollected)}</p>
-                </div>
-                <div className="bg-black/40 p-4 rounded-2xl border border-slate-800/50">
-                  <p className="text-[9px] font-black text-slate-500 uppercase mb-1">Restante</p>
-                  <p className="text-xl sm:text-2xl font-black text-slate-300 leading-tight">{formatCurrency(analytics.totalExpected - analytics.totalCollected)}</p>
-                </div>
+        {/* KPI 2: Arrecadado */}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none flex flex-col justify-between min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">Receita Arrecadada</span>
+            <div className="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <Wallet size={16} />
+            </div>
+          </div>
+          <div className="mt-3">
+            <p className="text-xl sm:text-2xl xl:text-[22px] font-extrabold font-mono text-emerald-700 dark:text-emerald-400 tabular-nums break-words">
+              {formatCurrency(analytics.totalCollected)}
+            </p>
+            <div className="mt-2 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] font-semibold">
+                <span className="text-slate-500 dark:text-slate-400">Meta: {formatCurrency(analytics.totalExpected)}</span>
+                <span className="text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">{analytics.collectionProgress.toFixed(1)}%</span>
               </div>
+              <div className="h-1.5 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-emerald-600 dark:bg-emerald-500 rounded-full transition-all duration-500"
+                  style={{ width: `${Math.min(100, analytics.collectionProgress)}%` }}
+                />
+              </div>
+              {(analytics.eventsNetCash !== 0 || analytics.yieldsNetCash !== 0 || analytics.outflowsNetCash !== 0) && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 pt-1 tabular-nums leading-snug">
+                  <span>
+                    Parcelas: <span className="font-semibold text-slate-700 dark:text-slate-200">{formatCurrency(analytics.installmentsCollected)}</span>
+                  </span>
+                  {analytics.eventsOnlyNetCash !== 0 && (
+                    <span>
+                      Eventos: <span className="font-semibold text-emerald-700 dark:text-emerald-400">{formatCurrency(analytics.eventsOnlyNetCash)}</span>
+                    </span>
+                  )}
+                  {analytics.yieldsNetCash !== 0 && (
+                    <span>
+                      Rendimentos: <span className="font-semibold text-emerald-700 dark:text-emerald-400">+{formatCurrency(analytics.yieldsNetCash)}</span>
+                    </span>
+                  )}
+                  {analytics.outflowsNetCash !== 0 && (
+                    <span>
+                      Saídas: <span className="font-semibold text-rose-600 dark:text-rose-400">{formatCurrency(analytics.outflowsNetCash)}</span>
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Monthly Flow Chart */}
-        <div className="lg:col-span-2 bg-slate-900 rounded-3xl sm:rounded-[32px] p-5 sm:p-8 border border-slate-800 shadow-xl flex flex-col">
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-8">
-            <div>
-              <h3 className="text-lg sm:text-xl font-black text-white uppercase tracking-tight flex items-center gap-2">
-                <BarChart3 className="text-indigo-400" size={20} />
-                Fluxo de Caixa
-              </h3>
-              <p className="text-[9px] sm:text-[10px] font-bold text-slate-400 mt-0.5 uppercase tracking-widest">Expectativa Mensal</p>
-            </div>
-            <div className="flex gap-4">
-               <div className="flex items-center gap-2">
-                 <div className="w-2 h-2 sm:w-3 sm:h-3 rounded-full bg-indigo-500"></div>
-                 <span className="text-[8px] sm:text-[10px] font-black text-slate-400 uppercase tracking-tighter">Projetado</span>
-               </div>
-               <div className="flex items-center gap-2">
-                 <div className="w-2 h-2 sm:w-3 sm:h-3 rounded-full bg-emerald-500"></div>
-                 <span className="text-[8px] sm:text-[10px] font-black text-slate-400 uppercase tracking-tighter">Recebido</span>
-               </div>
+        {/* KPI 3: Saldo a Receber & Atrasos */}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none flex flex-col justify-between min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">A Receber (Carteira)</span>
+            <div className={cn(
+              "w-8 h-8 rounded-lg flex items-center justify-center shrink-0",
+              analytics.totalOverdueAmount > 0
+                ? "bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400"
+                : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+            )}>
+              <CreditCard size={16} />
             </div>
           </div>
-
-          <div className="flex-1 min-h-[250px] sm:min-h-[300px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={analytics.flowChartData} margin={{ left: -10, right: 10, top: 0, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="colorExpected" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#6366F1" stopOpacity={0.2}/>
-                    <stop offset="95%" stopColor="#6366F1" stopOpacity={0}/>
-                  </linearGradient>
-                  <linearGradient id="colorCollected" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#10B981" stopOpacity={0.2}/>
-                    <stop offset="95%" stopColor="#10B981" stopOpacity={0}/>
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#1E293B" />
-                <XAxis 
-                  dataKey="month" 
-                  axisLine={false} 
-                  tickLine={false}
-                  minTickGap={10}
-                  tick={{ fill: '#64748B', fontSize: 9, fontWeight: 700 }}
-                  tickFormatter={(val) => {
-                    const [y, m] = val.split('-');
-                    const months = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
-                    return months[parseInt(m) - 1];
-                  }}
-                />
-                <YAxis 
-                  tick={{ fill: '#64748B', fontSize: 9, fontWeight: 700 }}
-                  axisLine={false}
-                  tickLine={false}
-                  width={40}
-                  tickFormatter={(val) => `R$${val/1000}k`}
-                />
-                <Tooltip 
-                  contentStyle={{ backgroundColor: '#020617', border: '1px solid #1E293B', borderRadius: '16px', padding: '10px' }}
-                  itemStyle={{ fontWeight: 800, fontSize: '11px' }}
-                  labelStyle={{ color: '#94A3B8', fontSize: '9px', marginBottom: '4px', textTransform: 'uppercase', fontWeight: 900 }}
-                />
-                <Area type="monotone" dataKey="expected" stroke="#6366F1" strokeWidth={2} fillOpacity={1} fill="url(#colorExpected)" name="Projetado" />
-                <Area type="monotone" dataKey="collected" stroke="#10B981" strokeWidth={2} fillOpacity={1} fill="url(#colorCollected)" name="Recebido" />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        {/* Pending Collections Week */}
-        <div className="lg:col-span-4 bg-slate-900 rounded-[32px] p-8 border border-slate-800 shadow-xl overflow-hidden">
-          <div className="flex justify-between items-center mb-6">
-            <h3 className="text-xl font-black text-white uppercase tracking-tight flex items-center gap-2">
-              <Bell className="text-amber-400" />
-              Pendências da Semana
-            </h3>
-            <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">{pendingCollections.length} Previstos</span>
-          </div>
-
-          <div className="flex flex-col gap-4">
-            {pendingCollections.length === 0 ? (
-              <div className="bg-black/30 p-8 rounded-3xl border border-dashed border-slate-800 text-center">
-                <CheckCircle2 className="mx-auto text-emerald-500 mb-2 opacity-20" size={32} />
-                <p className="text-slate-500 font-bold uppercase tracking-widest text-[10px]">Tudo em ordem para os próximos 7 dias</p>
+          <div className="mt-3">
+            <p className="text-xl sm:text-2xl xl:text-[22px] font-extrabold font-mono text-slate-900 dark:text-slate-50 tabular-nums break-words">
+              {formatCurrency(analytics.totalPending)}
+            </p>
+            {analytics.totalOverdueAmount > 0 ? (
+              <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
+                  <span className="font-semibold text-rose-600 dark:text-rose-400">Em atraso</span>
+                  <span className="font-mono font-extrabold text-rose-600 dark:text-rose-400 tabular-nums">
+                    {formatCurrency(analytics.totalOverdueAmount)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  <span className="font-semibold text-rose-600 dark:text-rose-400">
+                    {analytics.overdueCount} {analytics.overdueCount === 1 ? 'acamp.' : 'acampers'} ({analytics.overdueInstallmentsCount}x)
+                  </span>
+                  <span className="text-slate-300 dark:text-slate-600">•</span>
+                  <span>{analytics.paidCount} quitados</span>
+                </div>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {pendingCollections.slice(0, 4).map(pending => (
-                  <div key={pending.id} className="bg-black/30 p-5 rounded-3xl border border-slate-800 hover:border-slate-700 transition-all group">
-                    <div className="flex justify-between items-start mb-3">
-                      <div className="w-10 h-10 rounded-2xl bg-slate-800 flex items-center justify-center text-slate-400 group-hover:bg-amber-500/10 group-hover:text-amber-500 transition-all">
-                        <DollarSign size={20} />
-                      </div>
-                      <span className="text-[9px] font-black text-amber-500 bg-amber-500/10 px-2 py-1 rounded-lg border border-amber-500/10">
-                        Vence {formatDate(pending.dueDate)}
-                      </span>
-                    </div>
-                    <h4 className="text-sm font-black text-white mb-1 truncate">{pending.name}</h4>
-                    <p className="text-lg font-black text-amber-500">{formatCurrency(pending.amount)}</p>
-                    <p className="text-[9px] font-bold text-slate-500 uppercase tracking-widest mt-1">{pending.label}</p>
-                  </div>
-                ))}
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1.5 text-xs">
+                <span className="font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                  {formatCurrency(0)} em atraso
+                </span>
+                <span className="text-slate-300 dark:text-slate-600">•</span>
+                <span className="text-slate-500 dark:text-slate-400 tabular-nums">{analytics.paidCount} quitados</span>
               </div>
-            )}
-            {pendingCollections.length > 4 && (
-              <p className="text-center text-[10px] font-bold text-slate-600 uppercase tracking-widest">+ {pendingCollections.length - 4} outras pendências para esta semana</p>
             )}
           </div>
         </div>
 
-        {/* Radar de Inteligência Financeira: Contas a Pagar */}
-        <div className="lg:col-span-4 bg-slate-900 rounded-[32px] p-6 sm:p-8 border border-slate-800 shadow-xl overflow-hidden">
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6">
-            <div>
-              <h3 className="text-xl font-black text-white uppercase tracking-tight flex items-center gap-2">
-                <Sparkles className="text-blue-400 animate-pulse" size={22} />
-                Radar de Vencimentos (Contas a Pagar)
-              </h3>
-              <p className="text-[10px] font-bold text-slate-400 mt-1 uppercase tracking-widest">Controle Financeiro da Organização</p>
+        {/* KPI 4: Custos do Sítio */}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none flex flex-col justify-between min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">Obrigações do Sítio</span>
+            <div className="w-8 h-8 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <Landmark size={16} />
             </div>
-            <button
-              onClick={() => setShowAddExpense(!showAddExpense)}
-              className="bg-blue-600/10 hover:bg-blue-600/20 text-blue-400 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider border border-blue-500/20 flex items-center gap-2 transition-all"
-            >
-              <Plus size={14} />
-              Adicionar Vencimento
-            </button>
+          </div>
+          <div className="mt-3">
+            <p className="text-xl sm:text-2xl xl:text-[22px] font-extrabold font-mono text-slate-900 dark:text-slate-50 tabular-nums break-words">
+              {formatCurrency(expensesAnalytics.totalPending)}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums leading-snug">
+              Restante de {formatCurrency(expensesAnalytics.totalToPay)} ({expensesAnalytics.paidPercentage.toFixed(0)}% pago)
+            </p>
+          </div>
+        </div>
+
+        {/* KPI 5: Resultado Projetado & Caixa Atual */}
+        <div className="bg-slate-900 dark:bg-gradient-to-br dark:from-slate-900 dark:to-slate-900/95 text-white rounded-2xl border border-slate-800 dark:border-blue-500/35 dark:ring-1 dark:ring-blue-500/15 p-4 sm:p-5 shadow-sm flex flex-col justify-between sm:col-span-2 lg:col-span-2 xl:col-span-1 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-300">Saldo Projetado Final</span>
+            <div className={cn(
+              "w-8 h-8 rounded-lg flex items-center justify-center shrink-0",
+              projectedBalance >= 0 ? "bg-emerald-500/20 text-emerald-400" : "bg-amber-500/20 text-amber-400"
+            )}>
+              {projectedBalance >= 0 ? <ArrowUpRight size={16} /> : <ArrowDownRight size={16} />}
+            </div>
+          </div>
+          <div className="mt-3">
+            <p className={cn(
+              "text-xl sm:text-2xl xl:text-[22px] font-extrabold font-mono tabular-nums break-words",
+              projectedBalance >= 0 ? "text-emerald-400" : "text-amber-400"
+            )}>
+              {projectedBalance >= 0 ? '+' : ''}{formatCurrency(projectedBalance)}
+            </p>
+            <p className="text-xs text-slate-400 mt-1 tabular-nums leading-snug">
+              Caixa livre atual: <span className="text-slate-200 font-semibold">{formatCurrency(currentCashVsPaid)}</span>
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Primary Charts Row: Arrecadação Donut + Fluxo Mensal */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Chart 1: Progresso da Meta Financeira */}
+        <div className="lg:col-span-5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-3 mb-4">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/70 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <Target size={18} />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-50">Progresso da Arrecadação</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Recebido vs. saldo contratado em parcelas</p>
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300 font-mono font-bold text-xs tabular-nums">
+              {analytics.collectionProgress.toFixed(1)}%
+            </span>
           </div>
 
-          {/* Form to add custom expense */}
-          {showAddExpense && (
-            <motion.div
-              initial={{ opacity: 0, y: -10 }}
+          <div className="flex flex-col sm:flex-row items-center gap-5 my-auto">
+            <div className="relative w-44 h-44 shrink-0">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={[
+                      { name: 'Arrecadado', value: Math.max(0, analytics.totalCollected) },
+                      { name: 'A Receber', value: analytics.totalPending }
+                    ]}
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={56}
+                    outerRadius={76}
+                    startAngle={90}
+                    endAngle={450}
+                    paddingAngle={2}
+                    dataKey="value"
+                    stroke="none"
+                  >
+                    <Cell fill="#059669" />
+                    <Cell fill={chartEmptyTrackColor} />
+                  </Pie>
+                  <Tooltip content={<ExecutiveTooltip />} />
+                </PieChart>
+              </ResponsiveContainer>
+              <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center px-3">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">Meta Total</span>
+                <span className="text-sm font-extrabold font-mono text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
+                  {formatCurrency(analytics.totalExpected)}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex-1 w-full space-y-3">
+              <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/70 flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">Já Recebido</p>
+                  <p className="text-lg font-extrabold font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
+                    {formatCurrency(analytics.totalCollected)}
+                  </p>
+                  {analytics.eventsNetCash !== 0 && (
+                    <p className="text-[10px] font-medium text-emerald-700/80 dark:text-emerald-300/80 mt-0.5 tabular-nums">
+                      Inclui {analytics.eventsNetCash >= 0 ? '+' : ''}{formatCurrency(analytics.eventsNetCash)} de eventos/movimentações
+                    </p>
+                  )}
+                </div>
+                <CheckCircle2 size={20} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">Saldo a Receber</p>
+                  <p className="text-lg font-extrabold font-mono text-slate-900 dark:text-slate-100 tabular-nums">
+                    {formatCurrency(analytics.totalPending)}
+                  </p>
+                  {analytics.totalOverdueAmount > 0 && (
+                    <p className="text-[10px] font-semibold text-rose-600 dark:text-rose-400 mt-0.5 tabular-nums">
+                      Em atraso: {formatCurrency(analytics.totalOverdueAmount)}
+                    </p>
+                  )}
+                </div>
+                <Clock size={20} className={cn("shrink-0", analytics.totalOverdueAmount > 0 ? "text-rose-500 dark:text-rose-400" : "text-slate-400 dark:text-slate-500")} />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Chart 2: Fluxo de Caixa Mensal */}
+        <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none flex flex-col">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-5">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200/70 dark:border-blue-800/70 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <BarChart3 size={18} />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-50">Fluxo de Caixa Mensal</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Comparativo entre valor previsto e recebido por mês</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-4 text-xs font-semibold text-slate-600 dark:text-slate-300">
+              <span className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-blue-600 dark:bg-blue-500 inline-block" /> Projetado
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600 dark:bg-emerald-500 inline-block" /> Recebido
+              </span>
+            </div>
+          </div>
+
+          <div className="h-64 sm:h-72 w-full">
+            {analytics.flowChartData.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400 dark:text-slate-500 border border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
+                Sem parcelas cadastradas para exibir o fluxo mensal.
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={analytics.flowChartData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="execCollected" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#059669" stopOpacity={isDark ? 0.34 : 0.22} />
+                      <stop offset="95%" stopColor="#059669" stopOpacity={0.0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={chartGridStroke} />
+                  <XAxis
+                    dataKey="month"
+                    axisLine={false}
+                    tickLine={false}
+                    minTickGap={16}
+                    tick={{ fill: chartTickColor, fontSize: 11, fontWeight: 600 }}
+                    tickFormatter={formatMonthShort}
+                  />
+                  <YAxis
+                    axisLine={false}
+                    tickLine={false}
+                    width={52}
+                    tick={{ fill: chartTickColor, fontSize: 11, fontWeight: 600 }}
+                    tickFormatter={formatCompactCurrency}
+                  />
+                  <Tooltip content={<ExecutiveTooltip labelFormatter={formatMonthShort} />} />
+                  <Bar dataKey="expected" name="Projetado" fill="#3B82F6" radius={[4, 4, 0, 0]} maxBarSize={24} fillOpacity={0.85} />
+                  <Area type="monotone" dataKey="collected" name="Recebido" stroke="#10B981" strokeWidth={2.5} fill="url(#execCollected)" />
+                </ComposedChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Strategic Cumulative Cash Curve + Compliance & Category Analytics */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Chart 3: Curva Acumulada Caixa vs Despesas do Sítio */}
+        <div className="lg:col-span-12 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none">
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 mb-5">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-slate-900 dark:bg-slate-800 border border-transparent dark:border-slate-700 text-white flex items-center justify-center shrink-0">
+                <Activity size={18} className="text-blue-400" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-50">
+                  Curva Acumulada do Projeto: Receita vs. Custos do Sítio
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Evolução acumulada das entradas previstas e recebidas diante das obrigações e saídas até 01/2028
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-slate-600 dark:text-slate-300">
+              <span className="flex items-center gap-1.5">
+                <span className="w-3 h-0.5 bg-blue-600 dark:bg-blue-400 inline-block" /> Receita Prevista Acum.
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-3 h-0.5 bg-emerald-600 dark:bg-emerald-400 inline-block" /> Caixa Realizado Acum.
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-3 h-0.5 bg-amber-600 dark:bg-amber-400 inline-block" /> Custos & Saídas Acum.
+              </span>
+            </div>
+          </div>
+
+          <div className="h-64 sm:h-80 w-full">
+            {cumulativeProjectionData.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400 dark:text-slate-500 border border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
+                Dados insuficientes para projeção acumulada.
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={cumulativeProjectionData} margin={{ top: 10, right: 12, left: -8, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={chartGridStroke} />
+                  <XAxis
+                    dataKey="month"
+                    axisLine={false}
+                    tickLine={false}
+                    minTickGap={18}
+                    tick={{ fill: chartTickColor, fontSize: 11, fontWeight: 600 }}
+                    tickFormatter={formatMonthShort}
+                  />
+                  <YAxis
+                    axisLine={false}
+                    tickLine={false}
+                    width={54}
+                    tick={{ fill: chartTickColor, fontSize: 11, fontWeight: 600 }}
+                    tickFormatter={formatCompactCurrency}
+                  />
+                  <Tooltip content={<ExecutiveTooltip labelFormatter={formatMonthShort} />} />
+                  <Line
+                    type="monotone"
+                    dataKey="receitaAcumuladaPrevista"
+                    name="Receita Prevista Acum."
+                    stroke={isDark ? '#3B82F6' : '#2563EB'}
+                    strokeWidth={2.5}
+                    dot={false}
+                    activeDot={{ r: 5 }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="caixaAcumuladoRecebido"
+                    name="Caixa Recebido Acum."
+                    stroke="#10B981"
+                    strokeWidth={2.5}
+                    dot={false}
+                    activeDot={{ r: 5 }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="custoSitioAcumulado"
+                    name="Custos & Saídas Acum."
+                    stroke={isDark ? '#F59E0B' : '#D97706'}
+                    strokeWidth={2.5}
+                    strokeDasharray="5 4"
+                    dot={false}
+                    activeDot={{ r: 5 }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </div>
+
+        {/* Chart 4: Situação Financeira / Adimplência dos Titulares */}
+        <div className="lg:col-span-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none flex flex-col justify-between">
+          <div className="flex items-center gap-2.5 mb-4">
+            <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200/70 dark:border-indigo-800/70 text-indigo-700 dark:text-indigo-400 flex items-center justify-center shrink-0">
+              <ShieldCheck size={18} />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-50">Adimplência dos Titulares</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Distribuição por status de pagamento</p>
+            </div>
+          </div>
+
+          <div className="h-52 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={analytics.complianceData} layout="vertical" margin={{ top: 4, right: 16, left: 6, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke={chartGridStroke} />
+                <XAxis type="number" allowDecimals={false} axisLine={false} tickLine={false} tick={{ fill: chartTickColor, fontSize: 11 }} />
+                <YAxis type="category" dataKey="name" axisLine={false} tickLine={false} width={78} tick={{ fill: chartCategoryColor, fontSize: 12, fontWeight: 600 }} />
+                <Tooltip content={<ExecutiveTooltip isCurrency={false} />} />
+                <Bar dataKey="count" name="Titulares" radius={[0, 6, 6, 0]} barSize={22}>
+                  {analytics.complianceData.map((entry, index) => (
+                    <Cell key={index} fill={entry.color} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-4 border-t border-slate-100 dark:border-slate-800 mt-3 text-center">
+            <div className="bg-emerald-50/70 dark:bg-emerald-950/40 rounded-xl p-2.5 border border-emerald-200/60 dark:border-emerald-800/70">
+              <p className="text-lg font-extrabold font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">{analytics.paidCount}</p>
+              <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">Pagos/Isentos</p>
+            </div>
+            <div className="bg-blue-50/70 dark:bg-blue-950/40 rounded-xl p-2.5 border border-blue-200/60 dark:border-blue-800/70">
+              <p className="text-lg font-extrabold font-mono text-blue-700 dark:text-blue-400 tabular-nums">{analytics.onTrackCount}</p>
+              <p className="text-[11px] font-semibold text-blue-800 dark:text-blue-300">Em Dia</p>
+            </div>
+            <div className="bg-rose-50/70 dark:bg-rose-950/40 rounded-xl p-2.5 border border-rose-200/60 dark:border-rose-800/70">
+              <p className="text-lg font-extrabold font-mono text-rose-700 dark:text-rose-400 tabular-nums">{analytics.overdueCount}</p>
+              <p className="text-[11px] font-semibold text-rose-800 dark:text-rose-300">Em Atraso</p>
+              {analytics.totalOverdueAmount > 0 && (
+                <p className="text-[11px] font-mono font-bold text-rose-600 dark:text-rose-400 tabular-nums mt-0.5 break-words">
+                  {formatCurrency(analytics.totalOverdueAmount)}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Chart 5: Composição por Faixa Etária / Categoria */}
+        <div className="lg:col-span-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none flex flex-col justify-between">
+          <div className="flex items-center gap-2.5 mb-4">
+            <div className="w-9 h-9 rounded-xl bg-sky-50 dark:bg-sky-950/60 border border-sky-200/70 dark:border-sky-800/70 text-sky-700 dark:text-sky-400 flex items-center justify-center shrink-0">
+              <PieChartIcon size={18} />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-50">Perfil dos Acampers</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Distribuição por categoria tarifária</p>
+            </div>
+          </div>
+
+          <div className="h-48 w-full flex items-center justify-center relative">
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={analytics.ageData}
+                  cx="50%"
+                  cy="50%"
+                  innerRadius={48}
+                  outerRadius={72}
+                  paddingAngle={3}
+                  dataKey="value"
+                  stroke="none"
+                >
+                  {analytics.ageData.map((entry, idx) => (
+                    <Cell key={idx} fill={entry.color} />
+                  ))}
+                </Pie>
+                <Tooltip content={<ExecutiveTooltip isCurrency={false} />} />
+              </PieChart>
+            </ResponsiveContainer>
+            <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+              <span className="text-2xl font-extrabold font-mono text-slate-900 dark:text-slate-50 tabular-nums">{analytics.totalInscritos}</span>
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Pessoas</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 pt-4 border-t border-slate-100 dark:border-slate-800 mt-3">
+            <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl p-2.5 border border-slate-200/80 dark:border-slate-700/80 text-center">
+              <div className="flex items-center justify-center gap-1.5 mb-0.5">
+                <span className="w-2 h-2 rounded-full bg-blue-600 dark:bg-blue-400" />
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">Inteira</span>
+              </div>
+              <p className="text-lg font-extrabold font-mono text-slate-900 dark:text-slate-50 tabular-nums">{analytics.breakdown.inteira}</p>
+            </div>
+            <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl p-2.5 border border-slate-200/80 dark:border-slate-700/80 text-center">
+              <div className="flex items-center justify-center gap-1.5 mb-0.5">
+                <span className="w-2 h-2 rounded-full bg-sky-500 dark:bg-sky-400" />
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">Meia</span>
+              </div>
+              <p className="text-lg font-extrabold font-mono text-slate-900 dark:text-slate-50 tabular-nums">{analytics.breakdown.meia}</p>
+            </div>
+            <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl p-2.5 border border-slate-200/80 dark:border-slate-700/80 text-center">
+              <div className="flex items-center justify-center gap-1.5 mb-0.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 dark:bg-emerald-400" />
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">Isento</span>
+              </div>
+              <p className="text-lg font-extrabold font-mono text-slate-900 dark:text-slate-50 tabular-nums">{analytics.breakdown.isento}</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Chart 6: Cronograma de Despesas do Sítio */}
+        <div className="lg:col-span-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-2 mb-4">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200/70 dark:border-amber-800/70 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
+                <Layers size={18} />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-50">Cronograma do Sítio</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Parcelas pagas vs. a pagar</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="h-52 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={expensesAnalytics.expenseScheduleChart} margin={{ top: 8, right: 6, left: -14, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={chartGridStroke} />
+                <XAxis dataKey="label" axisLine={false} tickLine={false} tick={{ fill: chartTickColor, fontSize: 10, fontWeight: 600 }} />
+                <YAxis axisLine={false} tickLine={false} width={46} tick={{ fill: chartTickColor, fontSize: 10, fontWeight: 600 }} tickFormatter={formatCompactCurrency} />
+                <Tooltip content={<ExecutiveTooltip />} />
+                <Bar dataKey="pago" name="Pago" stackId="a" fill="#059669" radius={[0, 0, 0, 0]} />
+                <Bar dataKey="aPagar" name="A Pagar" stackId="a" fill="#F59E0B" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div className="flex items-center justify-between pt-4 border-t border-slate-100 dark:border-slate-800 mt-3 text-xs">
+            <span className="flex items-center gap-1.5 font-semibold text-slate-600 dark:text-slate-300">
+              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600 dark:bg-emerald-500" /> Pago: <span className="font-mono text-slate-900 dark:text-slate-100 tabular-nums">{formatCurrency(expensesAnalytics.totalPaid)}</span>
+            </span>
+            <span className="flex items-center gap-1.5 font-semibold text-slate-600 dark:text-slate-300">
+              <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" /> Rest.: <span className="font-mono text-slate-900 dark:text-slate-100 tabular-nums">{formatCurrency(expensesAnalytics.totalPending)}</span>
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* Logistics Section + Transport Chart */}
+      <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none">
+        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200/80 dark:border-blue-800/70 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <Bus size={20} />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-50">Gestão Logística & Transporte</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Monitoramento de assentos de ônibus e veículos próprios</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5 w-full md:w-auto">
+            <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 rounded-xl px-3.5 py-2.5 text-center">
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Passageiros</p>
+              <p className="text-lg font-extrabold font-mono text-slate-900 dark:text-slate-50 tabular-nums">
+                {analytics.breakdown.onibus + analytics.breakdown.carro}
+              </p>
+            </div>
+            <div className="bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200/70 dark:border-blue-800/70 rounded-xl px-3.5 py-2.5 text-center">
+              <p className="text-[11px] font-semibold text-blue-700 dark:text-blue-300">Ônibus</p>
+              <p className="text-lg font-extrabold font-mono text-blue-800 dark:text-blue-300 tabular-nums">{busesNeeded}</p>
+            </div>
+            <div className="bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/70 rounded-xl px-3.5 py-2.5 text-center">
+              <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">Carros</p>
+              <p className="text-lg font-extrabold font-mono text-emerald-800 dark:text-emerald-300 tabular-nums">{analytics.breakdown.numCarros}</p>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+          {/* Chart 7: Logística Transporte */}
+          <div className="lg:col-span-5 h-52 bg-slate-50/70 dark:bg-slate-800/50 rounded-xl border border-slate-200/80 dark:border-slate-700/80 p-4">
+            <p className="text-xs font-bold text-slate-700 dark:text-slate-200 mb-2">Passageiros por Modalidade</p>
+            <ResponsiveContainer width="100%" height="88%">
+              <BarChart data={analytics.transportChartData} margin={{ top: 8, right: 12, left: -18, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={chartGridStroke} />
+                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: chartCategoryColor, fontSize: 12, fontWeight: 600 }} />
+                <YAxis allowDecimals={false} axisLine={false} tickLine={false} tick={{ fill: chartTickColor, fontSize: 11 }} />
+                <Tooltip content={<ExecutiveTooltip isCurrency={false} />} />
+                <Bar dataKey="passageiros" name="Passageiros" radius={[6, 6, 0, 0]} barSize={44}>
+                  {analytics.transportChartData.map((entry, index) => (
+                    <Cell key={index} fill={entry.color} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+
+          {/* Bus Fleet Capacity */}
+          <div className="lg:col-span-4 bg-slate-50/70 dark:bg-slate-800/50 rounded-xl border border-slate-200/80 dark:border-slate-700/80 p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-2">
+                <Bus size={16} className="text-blue-600 dark:text-blue-400" />
+                Ocupação da Frota de Ônibus
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold font-mono bg-blue-100 dark:bg-blue-950/70 text-blue-800 dark:text-blue-300 border border-transparent dark:border-blue-800/70 tabular-nums">
+                {busOccupancyRate.toFixed(1)}%
+              </span>
+            </div>
+
+            <div className="h-3.5 w-full bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
+              <motion.div
+                initial={{ width: 0 }}
+                animate={{ width: `${Math.min(busOccupancyRate, 100)}%` }}
+                transition={{ duration: 0.9, ease: "easeOut" }}
+                className="h-full bg-blue-600 dark:bg-blue-500 rounded-full"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-3 pt-1">
+              <div>
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Ocupados</p>
+                <p className="text-xl font-extrabold font-mono text-slate-900 dark:text-slate-50 tabular-nums">{analytics.breakdown.onibus}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Vagas Livres</p>
+                <p className="text-xl font-extrabold font-mono text-blue-700 dark:text-blue-400 tabular-nums">{freeBusSeats}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Ônibus (46p)</p>
+                <p className="text-xl font-extrabold font-mono text-slate-900 dark:text-slate-50 tabular-nums">{busesNeeded}</p>
+              </div>
+            </div>
+          </div>
+
+          {/* Private Vehicles */}
+          <div className="lg:col-span-3 bg-emerald-50/50 dark:bg-emerald-950/35 rounded-xl border border-emerald-200/80 dark:border-emerald-800/70 p-5 flex flex-col items-center justify-center text-center h-full">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center mb-3">
+              <Car size={24} />
+            </div>
+            <p className="text-3xl font-extrabold font-mono text-slate-900 dark:text-slate-50 tabular-nums">{analytics.breakdown.numCarros}</p>
+            <p className="text-xs font-bold text-emerald-800 dark:text-emerald-300 uppercase tracking-wider mt-1">Carros Próprios</p>
+            <p className="text-xs text-slate-600 dark:text-slate-400 mt-2 tabular-nums">
+              Total de <strong className="text-emerald-700 dark:text-emerald-400">{analytics.breakdown.carro}</strong> passageiros em veículos particulares.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Pendências da Semana */}
+      <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none">
+        <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200/80 dark:border-amber-800/70 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <Bell size={18} />
+            </div>
+            <div>
+              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-50">Pendências da Semana</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Parcelas de acampers vencidas ou a vencer nos próximos 7 dias</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {analytics.totalOverdueAmount > 0 && (
+              <span className="px-3 py-1 rounded-full bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 text-xs font-bold text-rose-700 dark:text-rose-300 font-mono tabular-nums">
+                Em atraso: {formatCurrency(analytics.totalOverdueAmount)}
+              </span>
+            )}
+            <span className="px-3 py-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 font-mono tabular-nums">
+              {pendingCollections.length} previstas
+            </span>
+          </div>
+        </div>
+
+        {pendingCollections.length === 0 ? (
+          <div className="bg-slate-50 dark:bg-slate-800/50 p-8 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 text-center">
+            <CheckCircle2 className="mx-auto text-emerald-600 dark:text-emerald-400 mb-2" size={28} />
+            <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Tudo em ordem para os próximos 7 dias</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Nenhuma parcela pendente vencida ou próxima do vencimento.</p>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              {pendingCollections.slice(0, 8).map(pending => (
+                <div
+                  key={pending.id}
+                  className={cn(
+                    "p-4 rounded-xl border transition-colors",
+                    pending.isOverdue
+                      ? "bg-rose-50/50 dark:bg-rose-950/35 border-rose-200/90 dark:border-rose-800/70"
+                      : "bg-slate-50/70 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700/80"
+                  )}
+                >
+                  <div className="flex justify-between items-start gap-2 mb-2.5">
+                    <div className={cn(
+                      "w-8 h-8 rounded-lg flex items-center justify-center shrink-0",
+                      pending.isOverdue
+                        ? "bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-300"
+                        : "bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300"
+                    )}>
+                      <DollarSign size={16} />
+                    </div>
+                    <span className={cn(
+                      "text-[11px] font-semibold px-2 py-0.5 rounded-md border font-mono tabular-nums",
+                      pending.isOverdue
+                        ? "bg-rose-100/80 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/70"
+                        : "bg-amber-100/80 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/70"
+                    )}>
+                      {pending.isOverdue ? 'Venceu ' : 'Vence '}
+                      {formatDate(pending.dueDate)}
+                    </span>
+                  </div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug break-words">{pending.name}</h3>
+                  <p className={cn(
+                    "text-base font-extrabold font-mono tabular-nums mt-1",
+                    pending.isOverdue ? "text-rose-700 dark:text-rose-400" : "text-amber-700 dark:text-amber-400"
+                  )}>
+                    {formatCurrency(pending.amount)}
+                  </p>
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">{pending.label}</p>
+                </div>
+              ))}
+            </div>
+            {pendingCollections.length > 8 && (
+              <p className="text-center text-xs font-semibold text-slate-500 dark:text-slate-400">
+                + {pendingCollections.length - 8} outras pendências na aba Acampers
+              </p>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Eventos, Rendimentos & Movimentações de Caixa */}
+      <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none">
+        <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 mb-6">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <Sparkles size={19} />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-50">Eventos, Rendimentos & Movimentações de Caixa</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Cadastre eventos realizados, rendimentos da conta bancária e saídas/devoluções abatidas da receita
+              </p>
+            </div>
+          </div>
+          <div className="w-full lg:w-auto flex flex-wrap items-center gap-2">
+            {showEventForm ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEventForm(false);
+                  setEditingEventId(null);
+                }}
+                className="w-full sm:w-auto min-h-[40px] bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 dark:border dark:border-slate-700 text-white px-4 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-sm cursor-pointer shrink-0"
+              >
+                <X size={15} />
+                Fechar Formulário
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openNewEventForm(YIELD_CATEGORY)}
+                  className="flex-1 sm:flex-none min-h-[40px] bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70 px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Plus size={14} />
+                  Rendimento
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openNewEventForm(OUTFLOW_CATEGORY)}
+                  className="flex-1 sm:flex-none min-h-[40px] bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <ArrowDownRight size={14} />
+                  Saída / Empréstimo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openNewEventForm('Conecta')}
+                  className="w-full sm:w-auto min-h-[40px] bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white px-4 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-sm cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <Plus size={15} />
+                  Incluir Evento
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Summary Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 mb-6">
+          <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl border border-slate-200 dark:border-slate-700/80 flex items-center justify-between">
+            <div>
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">Lançamentos Registrados</span>
+              <p className="text-lg font-extrabold font-mono text-slate-900 dark:text-slate-50 tabular-nums mt-0.5">
+                {eventsAnalytics.sortedEvents.length} {eventsAnalytics.sortedEvents.length === 1 ? 'registro' : 'registros'}
+              </p>
+            </div>
+            <div className="w-9 h-9 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
+              <Tag size={17} />
+            </div>
+          </div>
+
+          <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl border border-slate-200 dark:border-slate-700/80 flex items-center justify-between">
+            <div>
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">Entradas Brutas / Saídas</span>
+              <p className="text-sm font-extrabold font-mono text-slate-900 dark:text-slate-50 tabular-nums mt-1">
+                {formatCurrency(eventsAnalytics.totalGross)}
+                <span className="text-xs font-semibold text-rose-600 dark:text-rose-400 ml-1.5">
+                  (-{formatCurrency(eventsAnalytics.totalCost)})
+                </span>
+              </p>
+            </div>
+            <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/60 border border-blue-200/70 dark:border-blue-800/70 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <BarChart3 size={17} />
+            </div>
+          </div>
+
+          <div className={cn(
+            "p-4 rounded-xl border flex items-center justify-between",
+            eventsAnalytics.totalNetCash >= 0
+              ? "bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-200/80 dark:border-emerald-800/70"
+              : "bg-rose-50/70 dark:bg-rose-950/40 border-rose-200/80 dark:border-rose-800/70"
+          )}>
+            <div>
+              <span className={cn(
+                "text-xs font-semibold",
+                eventsAnalytics.totalNetCash >= 0 ? "text-emerald-800 dark:text-emerald-300" : "text-rose-800 dark:text-rose-300"
+              )}>
+                Saldo Líquido em Caixa
+              </span>
+              <p className={cn(
+                "text-lg font-extrabold font-mono tabular-nums mt-0.5",
+                eventsAnalytics.totalNetCash >= 0 ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400"
+              )}>
+                {eventsAnalytics.totalNetCash >= 0 ? '+' : ''}{formatCurrency(eventsAnalytics.totalNetCash)}
+              </p>
+            </div>
+            <div className={cn(
+              "w-9 h-9 rounded-lg flex items-center justify-center shrink-0",
+              eventsAnalytics.totalNetCash >= 0
+                ? "bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300"
+                : "bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-300"
+            )}>
+              {eventsAnalytics.totalNetCash >= 0 ? <TrendingUp size={17} /> : <ArrowDownRight size={17} />}
+            </div>
+          </div>
+        </div>
+
+        {/* Inline Form to Add / Edit Event */}
+        {showEventForm && (() => {
+          const previewNet = (parseFloat(eventForm.grossRevenue) || 0) - (parseFloat(eventForm.totalExpense) || 0);
+          const isYield = eventForm.category === YIELD_CATEGORY;
+          const isOutflow = eventForm.category === OUTFLOW_CATEGORY;
+
+          return (
+            <motion.form
+              onSubmit={handleSaveEvent}
+              initial={{ opacity: 0, y: -8 }}
               animate={{ opacity: 1, y: 0 }}
-              className="bg-black/40 p-5 rounded-2xl border border-slate-800 mb-6 space-y-4"
+              className="bg-slate-50 dark:bg-slate-800/60 p-4 sm:p-5 rounded-xl border border-slate-200 dark:border-slate-700/80 mb-6 space-y-4"
             >
-              <h4 className="text-xs font-black text-white uppercase tracking-widest">Novo Vencimento</h4>
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-                <div>
-                  <label className="block text-[9px] font-black text-slate-500 uppercase mb-1">Nº Parcela</label>
-                  <input
-                    type="number"
-                    value={newExpense.installmentNumber || ''}
-                    onChange={e => setNewExpense(prev => ({ ...prev, installmentNumber: Number(e.target.value) }))}
-                    className="w-full bg-slate-800 border border-slate-700/50 rounded-lg p-2 text-xs font-bold text-white focus:outline-none focus:border-blue-500"
-                    placeholder="Ex: 15"
-                  />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">
+                  {editingEventId
+                    ? 'Editar Lançamento'
+                    : isYield
+                      ? 'Registrar Rendimento da Conta'
+                      : isOutflow
+                        ? 'Registrar Saída / Pagamento de Empréstimo'
+                        : 'Registrar Novo Evento Realizado'}
+                </h3>
+                <span className={cn(
+                  "text-xs font-mono font-bold border px-2.5 py-1 rounded-lg tabular-nums",
+                  previewNet >= 0
+                    ? "text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800/70"
+                    : "text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800/70"
+                )}>
+                  Impacto na Receita: {previewNet >= 0 ? '+' : ''}{formatCurrency(previewNet)}
+                </span>
+              </div>
+
+              {eventFormError && (
+                <div className="bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 text-rose-700 dark:text-rose-300 text-xs p-3 rounded-xl flex items-center gap-2">
+                  <AlertCircle size={15} className="shrink-0" />
+                  <span>{eventFormError}</span>
                 </div>
-                <div>
-                  <label className="block text-[9px] font-black text-slate-500 uppercase mb-1">Data de Vencimento</label>
-                  <input
-                    type="date"
-                    value={newExpense.dueDate}
-                    onChange={e => setNewExpense(prev => ({ ...prev, dueDate: e.target.value }))}
-                    className="w-full bg-slate-800 border border-slate-700/50 rounded-lg p-2 text-xs font-bold text-white focus:outline-none focus:border-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[9px] font-black text-slate-500 uppercase mb-1">Valor (R$)</label>
-                  <input
-                    type="number"
-                    value={newExpense.amount || ''}
-                    onChange={e => setNewExpense(prev => ({ ...prev, amount: Number(e.target.value) }))}
-                    className="w-full bg-slate-800 border border-slate-700/50 rounded-lg p-2 text-xs font-bold text-white focus:outline-none focus:border-blue-500"
-                    placeholder="Ex: 5000"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[9px] font-black text-slate-500 uppercase mb-1">Observação</label>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+                <div className="lg:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    {isYield ? 'Descrição do Rendimento *' : isOutflow ? 'Descrição da Saída *' : 'Nome do Evento *'}
+                  </label>
                   <input
                     type="text"
-                    value={newExpense.observation}
-                    onChange={e => setNewExpense(prev => ({ ...prev, observation: e.target.value }))}
-                    className="w-full bg-slate-800 border border-slate-700/50 rounded-lg p-2 text-xs font-bold text-white focus:outline-none focus:border-blue-500"
-                    placeholder="Ex: Aluguel do Sítio"
+                    required
+                    maxLength={120}
+                    value={eventForm.name}
+                    onChange={e => setEventForm(prev => ({ ...prev, name: e.target.value }))}
+                    className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm font-semibold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600"
+                    placeholder={
+                      isYield
+                        ? 'Ex: Rendimento Conta - Dezembro/2026'
+                        : isOutflow
+                          ? 'Ex: Quitação Empréstimo Inicial (R$ 5.000)'
+                          : 'Ex: Jantar Beneficente, Bazar, Cantina...'
+                    }
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Categoria</label>
+                  <select
+                    value={eventForm.category}
+                    onChange={e => {
+                      const nextCat = e.target.value;
+                      setEventForm(prev => ({
+                        ...prev,
+                        category: nextCat,
+                        grossRevenue: nextCat === OUTFLOW_CATEGORY && prev.grossRevenue === '' ? '0' : prev.grossRevenue,
+                        totalExpense: nextCat === YIELD_CATEGORY && prev.totalExpense === '' ? '0' : prev.totalExpense,
+                      }));
+                    }}
+                    className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 cursor-pointer"
+                  >
+                    {(EVENT_CATEGORIES.includes(eventForm.category)
+                      ? EVENT_CATEGORIES
+                      : [...EVENT_CATEGORIES, eventForm.category]
+                    ).map(cat => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Data *</label>
+                  <input
+                    type="date"
+                    required
+                    value={eventForm.date}
+                    onChange={e => setEventForm(prev => ({ ...prev, date: e.target.value }))}
+                    className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    {isYield ? 'Valor do Rendimento (R$) *' : isOutflow ? 'Entrada / Retorno (R$)' : 'Arrecadado Bruto (R$) *'}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    required={!isOutflow}
+                    value={eventForm.grossRevenue}
+                    onChange={e => setEventForm(prev => ({ ...prev, grossRevenue: e.target.value }))}
+                    className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm font-mono font-semibold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600"
+                    placeholder="0,00"
                   />
                 </div>
               </div>
-              <div className="flex justify-end gap-3 pt-2">
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    {isOutflow ? 'Valor da Saída / Pagamento (R$) *' : isYield ? 'Taxas / Impostos (R$)' : 'Custos do Evento (R$)'}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    required={isOutflow}
+                    value={eventForm.totalExpense}
+                    onChange={e => setEventForm(prev => ({ ...prev, totalExpense: e.target.value }))}
+                    className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm font-mono font-semibold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600"
+                    placeholder={isOutflow ? '5000,00' : '0,00 (opcional)'}
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Observações / Detalhes</label>
+                  <input
+                    type="text"
+                    maxLength={300}
+                    value={eventForm.observation}
+                    onChange={e => setEventForm(prev => ({ ...prev, observation: e.target.value }))}
+                    className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm font-medium text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600"
+                    placeholder={
+                      isYield
+                        ? 'Ex: Banco / CDB / CDI acumulado no mês...'
+                        : isOutflow
+                          ? 'Ex: Empréstimo inicial quitado integralmente via PIX...'
+                          : 'Ex: Público estimado, equipe responsável ou forma de repasse...'
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-1">
                 <button
-                  onClick={() => setShowAddExpense(false)}
-                  className="bg-transparent hover:bg-slate-800 text-slate-400 px-4 py-2 rounded-xl text-xs font-bold uppercase transition-all"
+                  type="button"
+                  onClick={() => {
+                    setShowEventForm(false);
+                    setEditingEventId(null);
+                  }}
+                  className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
-                  onClick={handleAddCustomExpense}
-                  className="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all"
+                  type="submit"
+                  disabled={savingEvent}
+                  className="min-h-[40px] bg-blue-600 hover:bg-blue-700 dark:hover:bg-blue-500 disabled:opacity-50 text-white px-4 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
                 >
-                  Confirmar
+                  {savingEvent ? 'Salvando...' : (editingEventId ? 'Salvar Alterações' : 'Salvar Lançamento')}
                 </button>
               </div>
-            </motion.div>
-          )}
+            </motion.form>
+          );
+        })()}
 
-          {/* Intelligence Dashboard Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-6 mb-8">
-            <div className="md:col-span-8 bg-black/40 p-6 rounded-3xl border border-slate-800/50 flex flex-col justify-between space-y-4">
-              <div>
-                <span className="text-[10px] font-black text-blue-400 uppercase tracking-widest flex items-center gap-1.5">
-                  <Activity size={12} className="text-blue-400 animate-pulse" />
-                  Saúde Financeira do Projeto
-                </span>
-                <p className="text-[10px] text-slate-400 mt-1 uppercase">Relação Arrecadado vs Compromissos Pendentes</p>
-              </div>
-
-              {/* Dynamic Health Analysis message */}
-              <div className="p-4 rounded-2xl bg-slate-800/50 border border-slate-700/30 text-xs text-slate-300 leading-relaxed font-bold">
-                {expensesAnalytics.upcomingUnpaid ? (
-                  (() => {
-                    const nextExpense = expensesAnalytics.upcomingUnpaid;
-                    const deficit = (expensesAnalytics.totalPaid + nextExpense.amount) - analytics.totalCollected;
-                    
-                    if (deficit <= 0) {
-                      return (
-                        <div className="flex gap-2">
-                          <CheckCircle2 className="text-emerald-500 shrink-0 mt-0.5" size={16} />
-                          <div>
-                            <p className="text-white uppercase font-black tracking-wider text-[10px] mb-1 text-emerald-400">Fluxo de Caixa Seguro</p>
-                            O caixa arrecadado total até o momento (<span className="text-emerald-400 font-extrabold">{formatCurrency(analytics.totalCollected)}</span>) é suficiente para cobrir com segurança a próxima parcela de <span className="text-white font-extrabold">{formatCurrency(nextExpense.amount)}</span> com vencimento em <span className="text-white font-extrabold">{formatDate(nextExpense.dueDate)}</span>!
-                          </div>
-                        </div>
-                      );
-                    } else {
-                      return (
-                        <div className="flex gap-2">
-                          <AlertCircle className="text-amber-500 shrink-0 mt-0.5" size={16} />
-                          <div>
-                            <p className="text-white uppercase font-black tracking-wider text-[10px] mb-1 text-amber-400">Atenção ao Fluxo de Caixa</p>
-                            Você precisa arrecadar mais <span className="text-amber-400 font-extrabold">{formatCurrency(deficit)}</span> para cobrir a próxima parcela de <span className="text-white font-extrabold">{formatCurrency(nextExpense.amount)}</span> com vencimento em <span className="text-white font-extrabold">{formatDate(nextExpense.dueDate)}</span>. 
-                            <span className="block mt-1.5 text-slate-400 font-normal">Temos atualmente <span className="text-white font-semibold">{formatCurrency(analytics.totalExpected - analytics.totalCollected)}</span> a receber de parcelas dos Acampers para cobrir esta e as demais despesas.</span>
-                          </div>
-                        </div>
-                      );
-                    }
-                  })()
-                ) : (
-                  <div className="flex gap-2 text-emerald-400">
-                    <CheckCircle2 size={16} />
-                    <span>Todas as parcelas de custos do acampamento foram pagas! Parabéns!</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Progress Bar of Payments */}
-              <div>
-                <div className="flex justify-between text-[10px] font-black uppercase text-slate-400 mb-2">
-                  <span>Progresso de Pagamento das Despesas</span>
-                  <span className="text-white">{expensesAnalytics.paidPercentage.toFixed(0)}%</span>
-                </div>
-                <div className="h-3 w-full bg-slate-800 rounded-full overflow-hidden p-0.5 border border-slate-700/30">
-                  <motion.div
-                    initial={{ width: 0 }}
-                    animate={{ width: `${expensesAnalytics.paidPercentage}%` }}
-                    className="h-full bg-gradient-to-r from-blue-600 to-indigo-500 rounded-full"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Quick Metrics Cards */}
-            <div className="md:col-span-4 grid grid-cols-1 sm:grid-cols-3 md:grid-cols-1 gap-4">
-              <div className="bg-black/40 p-4 rounded-3xl border border-slate-800/50 flex flex-col justify-between min-h-[100px] sm:min-h-0 md:min-h-[100px]">
-                <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Total Custos</span>
-                <div>
-                  <p className="text-xl sm:text-lg md:text-2xl font-black text-white">{formatCurrency(expensesAnalytics.totalToPay)}</p>
-                  <span className="text-[8px] font-bold text-slate-400 uppercase">{expensesAnalytics.sortedExpenses.length} parcelas</span>
-                </div>
-              </div>
-              <div className="bg-emerald-950/10 p-4 rounded-3xl border border-emerald-900/20 flex flex-col justify-between min-h-[100px] sm:min-h-0 md:min-h-[100px]">
-                <span className="text-[9px] font-black text-emerald-500 uppercase tracking-widest">Total Pago</span>
-                <div>
-                  <p className="text-xl sm:text-lg md:text-2xl font-black text-emerald-400">{formatCurrency(expensesAnalytics.totalPaid)}</p>
-                  <span className="text-[8px] font-bold text-emerald-500 uppercase">Honrado até agora</span>
-                </div>
-              </div>
-              <div className="bg-amber-950/10 p-4 rounded-3xl border border-amber-900/20 flex flex-col justify-between min-h-[100px] sm:min-h-0 md:min-h-[100px]">
-                <span className="text-[9px] font-black text-amber-500 uppercase tracking-widest">Saldo Restante</span>
-                <div>
-                  <p className="text-xl sm:text-lg md:text-2xl font-black text-amber-400">{formatCurrency(expensesAnalytics.totalPending)}</p>
-                  <span className="text-[8px] font-bold text-amber-500 uppercase">A vencer</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Interactive Ledger of installments */}
-          {/* Desktop view (visible on md and up) */}
-          <div className="hidden md:block overflow-x-auto">
-            <table className="w-full text-left text-xs font-bold text-slate-300 border-collapse">
-              <thead>
-                <tr className="border-b border-slate-800 text-[9px] font-black text-slate-500 uppercase tracking-widest">
-                  <th className="py-3 px-4">Parcela</th>
-                  <th className="py-3 px-4">Vencimento</th>
-                  <th className="py-3 px-4">Valor (R$)</th>
-                  <th className="py-3 px-4">Observação</th>
-                  <th className="py-3 px-4 text-center">Status</th>
-                  <th className="py-3 px-4 text-right">Ações</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/50">
-                {expensesAnalytics.sortedExpenses.map(exp => (
-                  <tr key={exp.id} className={cn(
-                    "hover:bg-slate-800/20 transition-colors group",
-                    exp.isPaid ? "opacity-75" : ""
-                  )}>
-                    <td className="py-3 px-4 font-black text-white">
-                      {exp.installmentNumber}
-                    </td>
-
-                    {editingExpenseId === exp.id ? (
-                      <>
-                        <td className="py-3 px-4">
-                          <input
-                            type="date"
-                            value={editForm.dueDate}
-                            onChange={e => setEditForm(prev => ({ ...prev, dueDate: e.target.value }))}
-                            className="bg-slate-800 border border-slate-700/80 rounded-lg px-2 py-1 text-xs font-bold text-white focus:outline-none w-32"
-                          />
-                        </td>
-                        <td className="py-3 px-4">
-                          <input
-                            type="number"
-                            value={editForm.amount}
-                            onChange={e => setEditForm(prev => ({ ...prev, amount: Number(e.target.value) }))}
-                            className="bg-slate-800 border border-slate-700/80 rounded-lg px-2 py-1 text-xs font-bold text-white focus:outline-none w-24"
-                          />
-                        </td>
-                        <td className="py-3 px-4">
-                          <input
-                            type="text"
-                            value={editForm.observation}
-                            onChange={e => setEditForm(prev => ({ ...prev, observation: e.target.value }))}
-                            className="bg-slate-800 border border-slate-700/80 rounded-lg px-2 py-1 text-xs font-bold text-white focus:outline-none w-full"
-                            placeholder="Adicione observações..."
-                          />
-                        </td>
-                      </>
-                    ) : (
-                      <>
-                        <td className="py-3 px-4 text-slate-300">
-                          <div className="flex items-center gap-1.5">
-                            <Calendar size={12} className="text-slate-500" />
-                            {formatDate(exp.dueDate)}
-                          </div>
-                        </td>
-                        <td className={cn(
-                          "py-3 px-4 text-sm font-extrabold",
-                          exp.isPaid ? "text-slate-400 line-through" : "text-white"
-                        )}>
-                          {formatCurrency(exp.amount)}
-                        </td>
-                        <td className="py-3 px-4 text-slate-400 max-w-xs truncate font-medium">
-                          {exp.observation || <span className="text-slate-600 italic">Nenhuma</span>}
-                        </td>
-                      </>
-                    )}
-
-                    {/* Status Toggle Box */}
-                    <td className="py-3 px-4 text-center">
-                      <button
-                        onClick={() => handleToggleExpense(exp.id, exp.isPaid)}
-                        className={cn(
-                          "px-3 py-1.5 rounded-full text-[10px] font-black uppercase tracking-widest transition-all shadow-md active:scale-95 inline-flex items-center gap-1.5 border",
-                          exp.isPaid 
-                            ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20" 
-                            : "bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/20"
-                        )}
-                      >
-                        <CheckCircle2 size={12} className={exp.isPaid ? "opacity-100" : "opacity-30"} />
-                        {exp.isPaid ? 'Pago' : 'A pagar'}
-                      </button>
-                    </td>
-
-                    {/* Edit / Delete Buttons */}
-                    <td className="py-3 px-4 text-right">
-                      <div className="flex justify-end gap-2 items-center opacity-70 group-hover:opacity-100 transition-opacity">
-                        {editingExpenseId === exp.id ? (
-                          <>
-                            <button
-                              onClick={() => setEditingExpenseId(null)}
-                              className="text-xs font-bold text-slate-400 hover:text-white px-2 py-1 rounded"
-                            >
-                              Cancelar
-                            </button>
-                            <button
-                              onClick={() => handleSaveEdit(exp.id)}
-                              className="text-xs font-black text-blue-400 hover:text-blue-300 px-2 py-1 rounded bg-blue-500/10"
-                            >
-                              Salvar
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            <button
-                              onClick={() => startEditExpense(exp)}
-                              className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-white transition-colors"
-                              title="Editar vencimento"
-                            >
-                              <Edit3 size={14} />
-                            </button>
-
-                            {deleteConfirmId === exp.id ? (
-                              <button
-                                onClick={() => handleDeleteExpense(exp.id)}
-                                className="px-2 py-0.5 bg-red-600 text-white rounded text-[9px] font-black uppercase tracking-wider animate-pulse"
-                              >
-                                Excluir?
-                              </button>
-                            ) : (
-                              <button
-                                onClick={() => setDeleteConfirmId(exp.id)}
-                                className="p-1 hover:bg-red-500/10 rounded text-slate-400 hover:text-red-400 transition-colors"
-                                title="Excluir vencimento"
-                              >
-                                <Trash2 size={14} />
-                              </button>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Mobile view (visible below md) */}
-          <div className="md:hidden space-y-4">
-            {expensesAnalytics.sortedExpenses.map(exp => (
-              <div
-                key={exp.id}
+        {/* Category Filter Pills when events exist */}
+        {eventsAnalytics.sortedEvents.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 mb-4">
+            <button
+              type="button"
+              onClick={() => setEventCategoryFilter('todos')}
+              className={cn(
+                "px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer border",
+                eventCategoryFilter === 'todos'
+                  ? "bg-slate-900 text-white border-slate-900 dark:bg-blue-600 dark:border-blue-600"
+                  : "bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+              )}
+            >
+              Todos ({eventsAnalytics.sortedEvents.length})
+            </button>
+            {eventsAnalytics.categoryBreakdown.map(item => (
+              <button
+                key={item.category}
+                type="button"
+                onClick={() => setEventCategoryFilter(item.category)}
                 className={cn(
-                  "bg-black/30 rounded-2xl p-4 border border-slate-800/80 space-y-3 relative transition-all",
-                  exp.isPaid ? "opacity-75 border-slate-900" : "border-slate-800"
+                  "px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer border",
+                  eventCategoryFilter === item.category
+                    ? "bg-blue-600 text-white border-blue-600"
+                    : "bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
                 )}
               >
-                {/* Header info */}
-                <div className="flex justify-between items-center border-b border-slate-800/60 pb-2">
-                  <span className="text-xs font-black text-white uppercase tracking-wider">
-                    Parcela {exp.installmentNumber}
-                  </span>
-                  
-                  {/* Status Toggle Button */}
-                  <button
-                    onClick={() => handleToggleExpense(exp.id, exp.isPaid)}
-                    className={cn(
-                      "px-3 py-1.5 rounded-full text-[9px] font-black uppercase tracking-widest transition-all shadow-md active:scale-95 inline-flex items-center gap-1.5 border",
-                      exp.isPaid 
-                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20" 
-                        : "bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/20"
-                    )}
-                  >
-                    <CheckCircle2 size={10} className={exp.isPaid ? "opacity-100" : "opacity-30"} />
-                    {exp.isPaid ? 'Pago' : 'A pagar'}
-                  </button>
-                </div>
+                {item.category} ({item.count})
+              </button>
+            ))}
+          </div>
+        )}
 
-                {/* Content section */}
-                {editingExpenseId === exp.id ? (
-                  <div className="space-y-3 pt-1">
-                    <div>
-                      <label className="block text-[8px] font-black text-slate-500 uppercase mb-1">Vencimento</label>
-                      <input
-                        type="date"
-                        value={editForm.dueDate}
-                        onChange={e => setEditForm(prev => ({ ...prev, dueDate: e.target.value }))}
-                        className="bg-slate-800 border border-slate-700/80 rounded-lg px-2 py-1.5 text-xs font-bold text-white focus:outline-none w-full"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[8px] font-black text-slate-500 uppercase mb-1">Valor (R$)</label>
-                      <input
-                        type="number"
-                        value={editForm.amount}
-                        onChange={e => setEditForm(prev => ({ ...prev, amount: Number(e.target.value) }))}
-                        className="bg-slate-800 border border-slate-700/80 rounded-lg px-2 py-1.5 text-xs font-bold text-white focus:outline-none w-full"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[8px] font-black text-slate-500 uppercase mb-1">Observação</label>
-                      <input
-                        type="text"
-                        value={editForm.observation}
-                        onChange={e => setEditForm(prev => ({ ...prev, observation: e.target.value }))}
-                        className="bg-slate-800 border border-slate-700/80 rounded-lg px-2 py-1.5 text-xs font-bold text-white focus:outline-none w-full"
-                        placeholder="Adicione observações..."
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 gap-2 text-xs pt-1">
-                    <div>
-                      <span className="block text-[8px] font-black text-slate-500 uppercase">Vencimento</span>
-                      <div className="flex items-center gap-1.5 mt-1 text-slate-300">
-                        <Calendar size={12} className="text-slate-500" />
-                        {formatDate(exp.dueDate)}
+        {(() => {
+          const visibleEvents = eventCategoryFilter === 'todos'
+            ? eventsAnalytics.sortedEvents
+            : eventsAnalytics.sortedEvents.filter(ev => (ev.category || 'Outro') === eventCategoryFilter);
+
+          if (visibleEvents.length === 0) {
+            return (
+              <div className="bg-slate-50 dark:bg-slate-800/50 p-8 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 text-center">
+                <Sparkles className="mx-auto text-emerald-600 dark:text-emerald-400 mb-2" size={26} />
+                <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Nenhum evento de arrecadação registrado</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
+                  Clique em &ldquo;Incluir Evento&rdquo; para lançar eventos realizados que geraram caixa extra para o Acampa Central 2028.
+                </p>
+              </div>
+            );
+          }
+
+          return (
+            <>
+              {/* Desktop Events Table */}
+              <div className="hidden md:block overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+                <table className="w-full text-left text-sm border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
+                      <th className="py-3 px-4">Evento</th>
+                      <th className="py-3 px-4">Categoria</th>
+                      <th className="py-3 px-4">Data</th>
+                      <th className="py-3 px-4 text-right">Bruto</th>
+                      <th className="py-3 px-4 text-right">Custos</th>
+                      <th className="py-3 px-4 text-right">Caixa Gerado</th>
+                      <th className="py-3 px-4">Observação</th>
+                      <th className="py-3 px-4 text-right">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
+                    {visibleEvents.map(ev => (
+                      <tr key={ev.id} className="bg-white dark:bg-slate-900 hover:bg-slate-50/90 dark:hover:bg-slate-800/60 transition-colors">
+                        <td className="py-3 px-4 font-bold text-slate-900 dark:text-slate-100">{ev.name}</td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <span className={cn(
+                            "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border whitespace-nowrap",
+                            ev.category === YIELD_CATEGORY
+                              ? "bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800/70"
+                              : ev.category === OUTFLOW_CATEGORY
+                                ? "bg-rose-50/90 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200/80 dark:border-rose-800/70"
+                                : "bg-blue-50/90 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border-blue-200/80 dark:border-blue-800/70"
+                          )}>
+                            {ev.category === YIELD_CATEGORY ? (
+                              <TrendingUp size={12} className="shrink-0" />
+                            ) : ev.category === OUTFLOW_CATEGORY ? (
+                              <ArrowDownRight size={12} className="shrink-0" />
+                            ) : (
+                              <Tag size={11} className="shrink-0" />
+                            )}
+                            <span>{ev.category || 'Outro'}</span>
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-slate-700 dark:text-slate-300 font-mono text-xs tabular-nums whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <Calendar size={14} className="text-slate-400 dark:text-slate-500 shrink-0" />
+                            {formatDate(ev.date)}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap">
+                          {formatCurrency(ev.grossRevenue)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                          {ev.totalExpense > 0 ? `-${formatCurrency(ev.totalExpense)}` : '—'}
+                        </td>
+                        <td className={cn(
+                          "py-3 px-4 text-right font-mono font-extrabold tabular-nums whitespace-nowrap",
+                          ev.netCash >= 0 ? "text-emerald-700 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                        )}>
+                          {ev.netCash >= 0 ? '+' : ''}{formatCurrency(ev.netCash)}
+                        </td>
+                        <td className="py-3 px-4 text-slate-600 dark:text-slate-300 max-w-[200px] truncate text-xs">
+                          {ev.observation || <span className="text-slate-400 dark:text-slate-500 italic">Sem observação</span>}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <div className="flex justify-end gap-1.5 items-center">
+                            <button
+                              type="button"
+                              onClick={() => startEditEvent(ev)}
+                              className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
+                              title="Editar evento"
+                            >
+                              <Edit3 size={15} />
+                            </button>
+                            {deleteEventConfirmId === ev.id ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteEvent(ev.id)}
+                                  className="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                                >
+                                  Confirmar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteEventConfirmId(null)}
+                                  className="px-2 py-1 text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                                >
+                                  Não
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setDeleteEventConfirmId(ev.id)}
+                                className="p-1.5 hover:bg-rose-50 dark:hover:bg-rose-950/60 rounded-lg text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                                title="Excluir evento"
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile Event Cards */}
+              <div className="md:hidden space-y-3">
+                {visibleEvents.map(ev => (
+                  <div
+                    key={ev.id}
+                    className="rounded-xl p-4 border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/40 shadow-xs space-y-3"
+                  >
+                    <div className="flex justify-between items-start gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">{ev.name}</h3>
+                        <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                          <span className={cn(
+                            "inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold border whitespace-nowrap",
+                            ev.category === YIELD_CATEGORY
+                              ? "bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800/70"
+                              : ev.category === OUTFLOW_CATEGORY
+                                ? "bg-rose-50/90 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200/80 dark:border-rose-800/70"
+                                : "bg-blue-50/90 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border-blue-200/80 dark:border-blue-800/70"
+                          )}>
+                            {ev.category === YIELD_CATEGORY ? (
+                              <TrendingUp size={11} className="shrink-0" />
+                            ) : ev.category === OUTFLOW_CATEGORY ? (
+                              <ArrowDownRight size={11} className="shrink-0" />
+                            ) : (
+                              <Tag size={10} className="shrink-0" />
+                            )}
+                            <span>{ev.category || 'Outro'}</span>
+                          </span>
+                          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                            {formatDate(ev.date)}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                    <div>
-                      <span className="block text-[8px] font-black text-slate-500 uppercase">Valor</span>
                       <span className={cn(
-                        "block mt-1 font-extrabold text-sm",
-                        exp.isPaid ? "text-slate-400 line-through" : "text-white"
+                        "font-mono font-extrabold text-sm tabular-nums shrink-0",
+                        ev.netCash >= 0 ? "text-emerald-700 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
                       )}>
-                        {formatCurrency(exp.amount)}
+                        {ev.netCash >= 0 ? '+' : ''}{formatCurrency(ev.netCash)}
                       </span>
                     </div>
-                    <div className="col-span-2 pt-1 border-t border-slate-800/30">
-                      <span className="block text-[8px] font-black text-slate-500 uppercase">Observação</span>
-                      <p className="text-slate-400 font-medium mt-1">
-                        {exp.observation || <span className="text-slate-600 italic">Nenhuma</span>}
-                      </p>
+
+                    <div className="grid grid-cols-2 gap-3 text-xs">
+                      <div>
+                        <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">Receita Bruta</span>
+                        <span className="block mt-0.5 font-mono font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                          {formatCurrency(ev.grossRevenue)}
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">Custos</span>
+                        <span className="block mt-0.5 font-mono font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                          {formatCurrency(ev.totalExpense)}
+                        </span>
+                      </div>
+                      {ev.observation && (
+                        <div className="col-span-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                          <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">Observação</span>
+                          <p className="text-slate-700 dark:text-slate-300 mt-0.5">{ev.observation}</p>
+                        </div>
+                      )}
                     </div>
-                  </div>
-                )}
 
-                {/* Actions row */}
-                <div className="flex justify-end gap-2 pt-2 border-t border-slate-800/40">
-                  {editingExpenseId === exp.id ? (
-                    <>
+                    <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                       <button
-                        onClick={() => setEditingExpenseId(null)}
-                        className="text-xs font-bold text-slate-400 hover:text-white px-3 py-1.5 rounded-lg hover:bg-slate-800 transition-colors"
+                        type="button"
+                        onClick={() => startEditEvent(ev)}
+                        className="min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
                       >
-                        Cancelar
+                        <Edit3 size={14} /> Editar
                       </button>
-                      <button
-                        onClick={() => handleSaveEdit(exp.id)}
-                        className="text-xs font-black text-blue-400 hover:text-blue-300 px-3 py-1.5 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 transition-all"
-                      >
-                        Salvar
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        onClick={() => startEditExpense(exp)}
-                        className="p-2 hover:bg-slate-800 rounded-lg text-slate-400 hover:text-white transition-colors flex items-center gap-1.5 text-[11px]"
-                      >
-                        <Edit3 size={12} />
-                        Editar
-                      </button>
-
-                      {deleteConfirmId === exp.id ? (
+                      {deleteEventConfirmId === ev.id ? (
                         <div className="flex items-center gap-2">
                           <button
-                            onClick={() => handleDeleteExpense(exp.id)}
-                            className="px-3 py-1.5 bg-red-600 hover:bg-red-500 text-white rounded-lg text-[10px] font-black uppercase tracking-wider animate-pulse"
+                            type="button"
+                            onClick={() => handleDeleteEvent(ev.id)}
+                            className="min-h-[40px] px-3 py-1.5 bg-rose-600 text-white rounded-xl text-xs font-semibold cursor-pointer"
                           >
-                            Confirmar Exclusão
+                            Confirmar
                           </button>
                           <button
-                            onClick={() => setDeleteConfirmId(null)}
-                            className="px-2 py-1 text-[10px] text-slate-400 hover:text-white font-bold"
+                            type="button"
+                            onClick={() => setDeleteEventConfirmId(null)}
+                            className="min-h-[40px] px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400 cursor-pointer"
                           >
                             Não
                           </button>
                         </div>
                       ) : (
                         <button
-                          onClick={() => setDeleteConfirmId(exp.id)}
-                          className="p-2 hover:bg-red-500/10 rounded-lg text-slate-400 hover:text-red-400 transition-colors flex items-center gap-1.5 text-[11px]"
+                          type="button"
+                          onClick={() => setDeleteEventConfirmId(ev.id)}
+                          className="min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 flex items-center gap-1.5 cursor-pointer"
                         >
-                          <Trash2 size={12} />
-                          Excluir
+                          <Trash2 size={14} /> Excluir
                         </button>
                       )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          );
+        })()}
+      </section>
+
+      {/* Radar de Vencimentos: Contas a Pagar do Sítio */}
+      <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none">
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-slate-900 dark:bg-slate-800 border border-transparent dark:border-slate-700 text-white flex items-center justify-center shrink-0">
+              <Landmark size={18} className="text-blue-400" />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-50">Radar de Vencimentos (Contas a Pagar)</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Controle financeiro de obrigações e parcelas do sítio</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowAddExpense(!showAddExpense)}
+            className="w-full sm:w-auto min-h-[42px] bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white px-4 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-sm cursor-pointer"
+          >
+            <Plus size={15} />
+            Adicionar Vencimento
+          </button>
+        </div>
+
+        {/* Form to add custom expense */}
+        {showAddExpense && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="bg-slate-50 dark:bg-slate-800/60 p-4 sm:p-5 rounded-xl border border-slate-200 dark:border-slate-700/80 mb-6 space-y-4"
+          >
+            <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">Novo Vencimento</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Nº Parcela</label>
+                <input
+                  type="number"
+                  value={newExpense.installmentNumber || ''}
+                  onChange={e => setNewExpense(prev => ({ ...prev, installmentNumber: Number(e.target.value) }))}
+                  className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm font-semibold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600"
+                  placeholder="Ex: 15"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Data de Vencimento</label>
+                <input
+                  type="date"
+                  value={newExpense.dueDate}
+                  onChange={e => setNewExpense(prev => ({ ...prev, dueDate: e.target.value }))}
+                  className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Valor (R$)</label>
+                <input
+                  type="number"
+                  value={newExpense.amount || ''}
+                  onChange={e => setNewExpense(prev => ({ ...prev, amount: Number(e.target.value) }))}
+                  className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm font-semibold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600"
+                  placeholder="Ex: 5000"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Observação</label>
+                <input
+                  type="text"
+                  value={newExpense.observation}
+                  onChange={e => setNewExpense(prev => ({ ...prev, observation: e.target.value }))}
+                  className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm font-semibold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600"
+                  placeholder="Ex: Aluguel do Sítio"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAddExpense(false)}
+                className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleAddCustomExpense}
+                className="min-h-[40px] bg-blue-600 hover:bg-blue-700 dark:hover:bg-blue-500 text-white px-4 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+              >
+                Confirmar Vencimento
+              </button>
+            </div>
+          </motion.div>
+        )}
+
+        {/* Financial Health Diagnostic Card */}
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-5 mb-6">
+          <div className="md:col-span-8 bg-slate-50/80 dark:bg-slate-800/50 p-5 rounded-xl border border-slate-200 dark:border-slate-700/80 flex flex-col justify-between space-y-4">
+            <div>
+              <span className="text-xs font-bold text-blue-700 dark:text-blue-400 flex items-center gap-1.5">
+                <Activity size={14} />
+                Saúde Financeira do Projeto
+              </span>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Relação entre o caixa arrecadado e os próximos compromissos</p>
+            </div>
+
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+              {expensesAnalytics.upcomingUnpaid ? (
+                (() => {
+                  const nextExpense = expensesAnalytics.upcomingUnpaid;
+                  const deficit = (expensesAnalytics.totalPaid + nextExpense.amount) - analytics.totalCollected;
+
+                  if (deficit <= 0) {
+                    return (
+                      <div className="flex gap-3 items-start">
+                        <CheckCircle2 className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" size={18} />
+                        <div>
+                          <p className="text-emerald-800 dark:text-emerald-300 font-bold text-xs uppercase tracking-wider mb-1">Fluxo de Caixa Seguro</p>
+                          <p>
+                            O caixa arrecadado até o momento (<strong className="font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">{formatCurrency(analytics.totalCollected)}</strong>) cobre com segurança a próxima parcela de <strong className="font-mono text-slate-900 dark:text-slate-100 tabular-nums">{formatCurrency(nextExpense.amount)}</strong> com vencimento em <strong className="font-mono text-slate-900 dark:text-slate-100">{formatDate(nextExpense.dueDate)}</strong>.
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="flex gap-3 items-start">
+                      <AlertCircle className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" size={18} />
+                      <div>
+                        <p className="text-amber-800 dark:text-amber-300 font-bold text-xs uppercase tracking-wider mb-1">Atenção ao Fluxo de Caixa</p>
+                        <p>
+                          Necessário arrecadar mais <strong className="font-mono text-amber-700 dark:text-amber-400 tabular-nums">{formatCurrency(deficit)}</strong> para cobrir a próxima parcela de <strong className="font-mono text-slate-900 dark:text-slate-100 tabular-nums">{formatCurrency(nextExpense.amount)}</strong> com vencimento em <strong className="font-mono text-slate-900 dark:text-slate-100">{formatDate(nextExpense.dueDate)}</strong>.
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
+                          Existem <strong className="font-mono text-slate-800 dark:text-slate-200 tabular-nums">{formatCurrency(analytics.totalPending)}</strong> a receber de parcelas dos Acampers para cobrir as despesas futuras.
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()
+              ) : (
+                <div className="flex gap-2.5 items-center text-emerald-700 dark:text-emerald-400 font-semibold">
+                  <CheckCircle2 size={18} />
+                  <span>Todas as parcelas de custos do acampamento foram quitadas!</span>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="flex justify-between text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                <span>Progresso de Pagamento das Despesas</span>
+                <span className="font-mono text-slate-900 dark:text-slate-100 tabular-nums">{expensesAnalytics.paidPercentage.toFixed(0)}%</span>
+              </div>
+              <div className="h-2.5 w-full bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${expensesAnalytics.paidPercentage}%` }}
+                  className="h-full bg-blue-600 dark:bg-blue-500 rounded-full"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="md:col-span-4 grid grid-cols-1 sm:grid-cols-3 md:grid-cols-1 gap-3">
+            <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl border border-slate-200 dark:border-slate-700/80 flex items-center justify-between">
+              <div>
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">Total de Custos</span>
+                <p className="text-lg font-extrabold font-mono text-slate-900 dark:text-slate-50 tabular-nums mt-0.5">{formatCurrency(expensesAnalytics.totalToPay)}</p>
+              </div>
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">{expensesAnalytics.sortedExpenses.length}x</span>
+            </div>
+            <div className="bg-emerald-50/70 dark:bg-emerald-950/40 p-4 rounded-xl border border-emerald-200/80 dark:border-emerald-800/70 flex items-center justify-between">
+              <div>
+                <span className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">Total Pago</span>
+                <p className="text-lg font-extrabold font-mono text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">{formatCurrency(expensesAnalytics.totalPaid)}</p>
+              </div>
+              <CheckCircle2 size={18} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+            </div>
+            <div className="bg-amber-50/70 dark:bg-amber-950/40 p-4 rounded-xl border border-amber-200/80 dark:border-amber-800/70 flex items-center justify-between">
+              <div>
+                <span className="text-xs font-semibold text-amber-800 dark:text-amber-300">Saldo a Pagar</span>
+                <p className="text-lg font-extrabold font-mono text-amber-700 dark:text-amber-400 tabular-nums mt-0.5">{formatCurrency(expensesAnalytics.totalPending)}</p>
+              </div>
+              <Clock size={18} className="text-amber-600 dark:text-amber-400 shrink-0" />
+            </div>
+          </div>
+        </div>
+
+        {/* Desktop Expense Table */}
+        <div className="hidden md:block overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+          <table className="w-full text-left text-sm border-collapse">
+            <thead>
+              <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
+                <th className="py-3 px-4">Parcela</th>
+                <th className="py-3 px-4">Vencimento</th>
+                <th className="py-3 px-4 text-right">Valor (R$)</th>
+                <th className="py-3 px-4">Observação</th>
+                <th className="py-3 px-4 text-center">Status</th>
+                <th className="py-3 px-4 text-right">Ações</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
+              {expensesAnalytics.sortedExpenses.map(exp => (
+                <tr
+                  key={exp.id}
+                  className={cn(
+                    "hover:bg-slate-50/90 dark:hover:bg-slate-800/60 transition-colors",
+                    exp.isPaid ? "bg-slate-50/40 dark:bg-slate-900/50" : "bg-white dark:bg-slate-900"
+                  )}
+                >
+                  <td className="py-3 px-4 font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                    #{String(exp.installmentNumber).padStart(2, '0')}
+                  </td>
+
+                  {editingExpenseId === exp.id ? (
+                    <>
+                      <td className="py-2.5 px-4">
+                        <input
+                          type="date"
+                          value={editForm.dueDate}
+                          onChange={e => setEditForm(prev => ({ ...prev, dueDate: e.target.value }))}
+                          className="bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 w-36"
+                        />
+                      </td>
+                      <td className="py-2.5 px-4 text-right">
+                        <input
+                          type="number"
+                          value={editForm.amount}
+                          onChange={e => setEditForm(prev => ({ ...prev, amount: Number(e.target.value) }))}
+                          className="bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 w-28 text-right"
+                        />
+                      </td>
+                      <td className="py-2.5 px-4">
+                        <input
+                          type="text"
+                          value={editForm.observation}
+                          onChange={e => setEditForm(prev => ({ ...prev, observation: e.target.value }))}
+                          className="bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-blue-600 w-full"
+                          placeholder="Adicione observações..."
+                        />
+                      </td>
+                    </>
+                  ) : (
+                    <>
+                      <td className="py-3 px-4 text-slate-700 dark:text-slate-300 font-mono text-xs tabular-nums">
+                        <div className="flex items-center gap-1.5">
+                          <Calendar size={14} className="text-slate-400 dark:text-slate-500" />
+                          {formatDate(exp.dueDate)}
+                        </div>
+                      </td>
+                      <td className={cn(
+                        "py-3 px-4 text-right font-mono font-bold tabular-nums",
+                        exp.isPaid ? "text-slate-400 dark:text-slate-500 line-through" : "text-slate-900 dark:text-slate-100"
+                      )}>
+                        {formatCurrency(exp.amount)}
+                      </td>
+                      <td className="py-3 px-4 text-slate-600 dark:text-slate-300 max-w-xs truncate text-xs">
+                        {exp.observation || <span className="text-slate-400 dark:text-slate-500 italic">Sem observação</span>}
+                      </td>
                     </>
                   )}
-                </div>
-              </div>
-            ))}
-          </div>
+
+                  <td className="py-3 px-4 text-center">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleExpense(exp.id, exp.isPaid)}
+                      className={cn(
+                        "px-3 py-1 rounded-full text-xs font-semibold transition-colors inline-flex items-center gap-1.5 border cursor-pointer",
+                        exp.isPaid
+                          ? "bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
+                          : "bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60"
+                      )}
+                    >
+                      <CheckCircle2 size={13} />
+                      {exp.isPaid ? 'Pago' : 'A pagar'}
+                    </button>
+                  </td>
+
+                  <td className="py-3 px-4 text-right">
+                    <div className="flex justify-end gap-1.5 items-center">
+                      {editingExpenseId === exp.id ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setEditingExpenseId(null)}
+                            className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                            title="Cancelar"
+                          >
+                            <X size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSaveEdit(exp.id)}
+                            className="px-2.5 py-1 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 dark:hover:bg-blue-500 rounded-lg flex items-center gap-1 cursor-pointer"
+                          >
+                            <Check size={14} /> Salvar
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => startEditExpense(exp)}
+                            className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
+                            title="Editar vencimento"
+                          >
+                            <Edit3 size={15} />
+                          </button>
+                          {deleteConfirmId === exp.id ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteExpense(exp.id)}
+                                className="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                              >
+                                Confirmar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteConfirmId(null)}
+                                className="px-2 py-1 text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                              >
+                                Não
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteConfirmId(exp.id)}
+                              className="p-1.5 hover:bg-rose-50 dark:hover:bg-rose-950/60 rounded-lg text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                              title="Excluir vencimento"
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
 
-        {/* Logistics Operations */}
-        <div className="lg:col-span-4 bg-slate-900 rounded-[40px] p-6 sm:p-8 border border-slate-800 shadow-xl">
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6 md:gap-8 mb-8 md:mb-10">
-            <div>
-              <h3 className="text-xl sm:text-2xl font-black text-white uppercase tracking-tighter flex items-center gap-3">
-                <Rocket className="text-indigo-400" size={28} />
-                Gestão Logística
-              </h3>
-              <p className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-[0.2em] mt-1">Monitoramento de Capacidade</p>
-            </div>
-            
-            <div className="flex gap-4 w-full md:w-auto">
-              <div className="flex-1 md:flex-none bg-slate-800/40 px-6 py-4 rounded-3xl border border-slate-700/50 flex flex-col items-center">
-                <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-1">Veículos</p>
-                <div className="flex items-baseline gap-1">
-                  <span className="text-2xl font-black text-white">{analytics.breakdown.numCarros}</span>
-                  <span className="text-[10px] font-bold text-slate-500">Un</span>
+        {/* Mobile Expense Cards */}
+        <div className="md:hidden space-y-3">
+          {expensesAnalytics.sortedExpenses.map(exp => (
+            <div
+              key={exp.id}
+              className={cn(
+                "rounded-xl p-4 border space-y-3 transition-colors",
+                exp.isPaid
+                  ? "bg-slate-50/70 dark:bg-slate-800/30 border-slate-200/80 dark:border-slate-800"
+                  : "bg-white dark:bg-slate-800/50 border-slate-200 dark:border-slate-700/80 shadow-xs"
+              )}
+            >
+              <div className="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-2.5">
+                <span className="text-xs font-bold text-slate-900 dark:text-slate-100 font-mono">
+                  Parcela #{String(exp.installmentNumber).padStart(2, '0')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleToggleExpense(exp.id, exp.isPaid)}
+                  className={cn(
+                    "min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 border cursor-pointer",
+                    exp.isPaid
+                      ? "bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300"
+                      : "bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-300"
+                  )}
+                >
+                  <CheckCircle2 size={13} />
+                  {exp.isPaid ? 'Pago' : 'A pagar'}
+                </button>
+              </div>
+
+              {editingExpenseId === exp.id ? (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Vencimento</label>
+                    <input
+                      type="date"
+                      value={editForm.dueDate}
+                      onChange={e => setEditForm(prev => ({ ...prev, dueDate: e.target.value }))}
+                      className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm font-semibold text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Valor (R$)</label>
+                    <input
+                      type="number"
+                      value={editForm.amount}
+                      onChange={e => setEditForm(prev => ({ ...prev, amount: Number(e.target.value) }))}
+                      className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm font-mono font-semibold text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Observação</label>
+                    <input
+                      type="text"
+                      value={editForm.observation}
+                      onChange={e => setEditForm(prev => ({ ...prev, observation: e.target.value }))}
+                      className="w-full min-h-[42px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
+                      placeholder="Adicione observações..."
+                    />
+                  </div>
                 </div>
-              </div>
-              <div className="flex-1 md:flex-none bg-slate-800/40 px-6 py-4 rounded-3xl border border-slate-700/50 flex flex-col items-center">
-                <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-1">Passageiros</p>
-                <div className="flex items-baseline gap-1">
-                  <span className="text-2xl font-black text-white">{analytics.breakdown.onibus + analytics.breakdown.carro}</span>
-                  <span className="text-[10px] font-bold text-slate-500">Total</span>
+              ) : (
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">Vencimento</span>
+                    <div className="flex items-center gap-1.5 mt-1 font-mono font-semibold text-slate-800 dark:text-slate-200">
+                      <Calendar size={13} className="text-slate-400 dark:text-slate-500" />
+                      {formatDate(exp.dueDate)}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">Valor</span>
+                    <span className={cn(
+                      "block mt-1 font-mono font-bold text-sm tabular-nums",
+                      exp.isPaid ? "text-slate-400 dark:text-slate-500 line-through" : "text-slate-900 dark:text-slate-100"
+                    )}>
+                      {formatCurrency(exp.amount)}
+                    </span>
+                  </div>
+                  <div className="col-span-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">Observação</span>
+                    <p className="text-slate-700 dark:text-slate-300 mt-0.5">
+                      {exp.observation || <span className="text-slate-400 dark:text-slate-500 italic">Sem observação</span>}
+                    </p>
+                  </div>
                 </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                {editingExpenseId === exp.id ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setEditingExpenseId(null)}
+                      className="min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSaveEdit(exp.id)}
+                      className="min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                    >
+                      Salvar
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => startEditExpense(exp)}
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Edit3 size={14} /> Editar
+                    </button>
+                    {deleteConfirmId === exp.id ? (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteExpense(exp.id)}
+                          className="min-h-[40px] px-3 py-1.5 bg-rose-600 text-white rounded-xl text-xs font-semibold cursor-pointer"
+                        >
+                          Confirmar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteConfirmId(null)}
+                          className="min-h-[40px] px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400 cursor-pointer"
+                        >
+                          Não
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteConfirmId(exp.id)}
+                        className="min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Trash2 size={14} /> Excluir
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
             </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10">
-            <div className="lg:col-span-8 bg-black/40 rounded-3xl p-8 border border-slate-800/50">
-              <div className="flex justify-between items-center mb-8">
-                <span className="text-[10px] font-black text-indigo-400 uppercase tracking-widest">Frota de Ônibus</span>
-                <span className="text-xs font-black text-white bg-indigo-500/20 px-4 py-1.5 rounded-full">{busOccupancyRate.toFixed(1)}% Taxa de Uso</span>
-              </div>
-              
-              <div className="flex flex-col sm:flex-row gap-10 items-center">
-                 <div className="flex-1 w-full space-y-6">
-                    <div className="h-6 w-full bg-slate-800/50 rounded-full overflow-hidden p-1.5 border border-slate-700/30 shadow-inner">
-                      <motion.div 
-                        initial={{ width: 0 }}
-                        animate={{ width: `${Math.min(busOccupancyRate, 100)}%` }}
-                        transition={{ duration: 1.5, ease: "easeOut" }}
-                        className="h-full bg-gradient-to-r from-indigo-600 via-indigo-500 to-indigo-400 rounded-full"
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-6">
-                       <div>
-                          <p className="text-[10px] font-black text-slate-500 uppercase mb-1">Escalados</p>
-                          <p className="text-3xl font-black text-white">{busesNeeded} <span className="text-xs font-bold text-slate-600">Bus</span></p>
-                       </div>
-                       <div>
-                          <p className="text-[10px] font-black text-slate-500 uppercase mb-1">Vagas Livres</p>
-                          <p className="text-3xl font-black text-indigo-400">{Math.max(0, (busesNeeded * BUS_CAPACITY) - analytics.breakdown.onibus)} <span className="text-xs font-bold text-slate-600">Sits</span></p>
-                       </div>
-                    </div>
-                 </div>
-
-                 <div className="shrink-0 w-32 h-32 flex items-center justify-center relative">
-                    <div className="absolute inset-0 rounded-full border-8 border-slate-800/50"></div>
-                    <div className="text-center">
-                       <p className="text-2xl font-black text-white leading-none">{analytics.breakdown.onibus}</p>
-                       <p className="text-[8px] font-black text-slate-500 uppercase tracking-widest">Assentos</p>
-                    </div>
-                 </div>
-              </div>
-            </div>
-
-            <div className="lg:col-span-4 bg-emerald-950/10 rounded-3xl p-8 border border-emerald-900/20 flex flex-col items-center justify-center text-center">
-              <div className="w-20 h-20 rounded-[32px] bg-emerald-500/10 flex items-center justify-center text-emerald-400 mb-6 border border-emerald-500/10 shadow-lg shadow-emerald-900/10">
-                <Car size={40} />
-              </div>
-              <p className="text-5xl font-black text-white mb-2">{analytics.breakdown.numCarros}</p>
-              <p className="text-[10px] font-black text-emerald-500 uppercase tracking-[0.2em]">Carros Próprios</p>
-              <p className="text-xs font-bold text-slate-400 mt-4 uppercase">Total de <span className="text-emerald-400">{analytics.breakdown.carro} passageiros</span> via terrestre privada.</p>
-            </div>
-          </div>
+          ))}
         </div>
-      </div>
+      </section>
     </div>
   );
 };
 
 export default Dashboard;
-

@@ -144,6 +144,7 @@ export interface Participant {
   dependents?: Dependent[];
   totalValue?: number;
   installments?: number;
+  installmentMode?: 'monthly' | 'custom';
   dueDay?: number;
   observation?: string;
   isPaid: boolean;
@@ -157,6 +158,18 @@ export interface CampExpense {
   amount: number;
   isPaid: boolean;
   paymentDate?: string;
+  observation?: string;
+  timestamp: number;
+}
+
+export interface CampEvent {
+  id: string;
+  name: string;
+  category: string;
+  date: string; // "YYYY-MM-DD"
+  grossRevenue: number;
+  totalExpense: number;
+  netCash: number;
   observation?: string;
   timestamp: number;
 }

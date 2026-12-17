@@ -162,6 +162,22 @@
         "timestamp": { "type": "number" }
       },
       "required": ["installmentNumber", "dueDate", "amount", "isPaid", "timestamp"]
+    },
+    "CampEvent": {
+      "title": "CampEvent",
+      "description": "Realized fundraising events that generated cash for Acampa Central 2028",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 50 },
+        "date": { "type": "string", "maxLength": 10 },
+        "grossRevenue": { "type": "number" },
+        "totalExpense": { "type": "number" },
+        "netCash": { "type": "number" },
+        "observation": { "type": "string", "maxLength": 300 },
+        "timestamp": { "type": "number" }
+      },
+      "required": ["name", "category", "date", "grossRevenue", "totalExpense", "netCash", "timestamp"]
     }
   },
   "firestore": {
@@ -204,6 +220,10 @@
     "/camp_expenses": {
       "schema": "CampExpense",
       "description": "Camp organization payment expenses (accounts payable)"
+    },
+    "/camp_events": {
+      "schema": "CampEvent",
+      "description": "Fundraising events held for Acampa Central 2028"
     }
   }
 }
