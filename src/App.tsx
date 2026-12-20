@@ -12,7 +12,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { FirebaseProvider, useFirebase } from './contexts/FirebaseContext.tsx';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
-import { LogIn, LogOut, ShieldAlert, Compass, Sun, Moon } from 'lucide-react';
+import { LogIn, LogOut, ShieldAlert, Sun, Moon } from 'lucide-react';
 
 const ALLOWED_EMAILS = ['ederlcs@hotmail.com', 'elaine.rsn@hotmail.com', 'rafa-cnunes@hotmail.com', 'ribeiro.fabio.1988@gmail.com', 'Ribeiro.fabio.1988@gmail.com'];
 
@@ -55,12 +55,14 @@ function AppContent() {
           <ThemeToggleButton />
         </div>
         <div className="bg-white dark:bg-slate-900 p-8 rounded-2xl shadow-lg shadow-slate-200/60 dark:shadow-black/40 border border-slate-200 dark:border-slate-800 max-w-sm w-full text-center space-y-6">
-          <div className="w-14 h-14 bg-slate-900 dark:bg-slate-800 text-white rounded-2xl flex items-center justify-center mx-auto shadow-md border border-slate-800 dark:border-slate-700">
-            <Compass size={28} className="text-blue-400" />
-          </div>
+          <img
+            src="/logo.png"
+            alt="Acampers"
+            className="w-24 h-24 object-contain mx-auto drop-shadow-sm"
+          />
           <div className="space-y-1.5">
             <p className="text-[11px] font-bold uppercase tracking-widest text-blue-600 dark:text-blue-400">Gestão Executiva</p>
-            <h1 className="text-2xl font-extrabold text-slate-900 dark:text-slate-50 tracking-tight">Acampa Central 2028</h1>
+            <h1 className="text-2xl font-extrabold text-slate-900 dark:text-slate-50 tracking-tight">Acampers</h1>
             <p className="text-sm text-slate-500 dark:text-slate-400">Acesse com sua conta autorizada para gerenciar inscritos, finanças e logística.</p>
           </div>
 
@@ -133,13 +135,15 @@ function AppContent() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 md:h-16 flex items-center justify-between gap-4">
           {/* Brand Left */}
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-slate-900 dark:bg-slate-800 border border-transparent dark:border-slate-700 text-white flex items-center justify-center shadow-sm shrink-0">
-              <Compass size={18} className="text-blue-400" />
-            </div>
+            <img
+              src="/logo.png"
+              alt="Acampers"
+              className="w-10 h-10 object-contain shrink-0"
+            />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="font-extrabold text-slate-900 dark:text-slate-50 tracking-tight text-base sm:text-lg leading-none">
-                  Central 28
+                  Acampers
                 </span>
                 <span className="hidden sm:inline-block text-[11px] font-semibold text-slate-400 dark:text-slate-500">
                   / Acampa 2028

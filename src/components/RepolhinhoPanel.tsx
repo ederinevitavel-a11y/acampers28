@@ -216,7 +216,13 @@ export const RepolhinhoPanel: React.FC<RepolhinhoPanelProps> = ({ snapshot }) =>
 
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new Error(typeof data?.error === 'string' ? data.error : 'Não foi possível consultar o Repolhinho.');
+      if (typeof data?.error === 'string' && data.error.trim()) {
+        throw new Error(data.error);
+      }
+      if (response.status === 404 || response.status === 405) {
+        throw new Error('O serviço de análise do Repolhinho não está ativo nesta versão online. Republique o aplicativo com o servidor ativo.');
+      }
+      throw new Error(`Não foi possível consultar o Repolhinho (erro HTTP ${response.status}).`);
     }
     if (typeof data?.answer !== 'string' || !data.answer.trim()) {
       throw new Error('Resposta vazia do Repolhinho. Tente novamente.');

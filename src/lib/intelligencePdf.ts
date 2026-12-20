@@ -830,7 +830,7 @@ export function exportIntelligencePdf(payload: IntelligencePdfPayload) {
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(15);
-  doc.text('Acampa Central 2028 — Intelligence & Visão Executiva', margin, 11.5);
+  doc.text('Acampers — Intelligence & Visão Executiva', margin, 11.5);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.setTextColor(203, 213, 225);
@@ -1130,7 +1130,7 @@ export function exportIntelligencePdf(payload: IntelligencePdfPayload) {
     doc.setFontSize(8);
     doc.setTextColor(148, 163, 184);
     doc.text(
-      `Central 28 · Relatório Intelligence · Página ${i} de ${totalPages}`,
+      `Acampers · Relatório Intelligence · Página ${i} de ${totalPages}`,
       pageWidth / 2,
       pageHeight - 8,
       { align: 'center' }

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, Share, MoreVertical, Smartphone, X, CheckCircle2 } from 'lucide-react';
+import { Download, Share, MoreVertical, X, CheckCircle2 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
@@ -65,12 +65,14 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ className = 
               </button>
 
               <div className="flex items-center gap-3 pr-6">
-                <div className="w-10 h-10 rounded-xl bg-slate-900 dark:bg-slate-800 border border-transparent dark:border-slate-700 flex items-center justify-center shrink-0">
-                  <Smartphone size={20} className="text-blue-400" />
-                </div>
+                <img
+                  src="/logo.png"
+                  alt="Acampers"
+                  className="w-11 h-11 object-contain shrink-0"
+                />
                 <div>
                   <h3 id="pwa-install-title" className="text-base font-extrabold text-slate-900 dark:text-slate-50 leading-tight">
-                    Instalar Central 28
+                    Instalar Acampers
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Acesse direto da tela inicial do celular
@@ -118,7 +120,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ className = 
 
               <div className="flex items-start gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1">
                 <CheckCircle2 size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                <span>Depois de instalado, o app abre em tela cheia com o ícone do Acampa Central 2028 e se atualiza sozinho.</span>
+                <span>Depois de instalado, o app abre em tela cheia com o ícone do Acampers e se atualiza sozinho.</span>
               </div>
 
               <button
