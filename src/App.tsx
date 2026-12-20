@@ -11,6 +11,7 @@ import Participantes from './components/Participantes.tsx';
 import { motion, AnimatePresence } from 'motion/react';
 import { FirebaseProvider, useFirebase } from './contexts/FirebaseContext.tsx';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext.tsx';
+import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { LogIn, LogOut, ShieldAlert, Compass, Sun, Moon } from 'lucide-react';
 
 const ALLOWED_EMAILS = ['ederlcs@hotmail.com', 'elaine.rsn@hotmail.com', 'rafa-cnunes@hotmail.com', 'ribeiro.fabio.1988@gmail.com', 'Ribeiro.fabio.1988@gmail.com'];
@@ -49,7 +50,8 @@ function AppContent() {
   if (!user) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center p-4 bg-slate-50 dark:bg-slate-950 relative transition-colors">
-        <div className="absolute top-4 right-4">
+        <div className="absolute top-4 right-4 flex items-center gap-2">
+          <PWAInstallButton />
           <ThemeToggleButton />
         </div>
         <div className="bg-white dark:bg-slate-900 p-8 rounded-2xl shadow-lg shadow-slate-200/60 dark:shadow-black/40 border border-slate-200 dark:border-slate-800 max-w-sm w-full text-center space-y-6">
@@ -86,7 +88,8 @@ function AppContent() {
   if (!isAllowed) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center p-4 bg-slate-50 dark:bg-slate-950 relative transition-colors">
-        <div className="absolute top-4 right-4">
+        <div className="absolute top-4 right-4 flex items-center gap-2">
+          <PWAInstallButton />
           <ThemeToggleButton />
         </div>
         <div className="bg-white dark:bg-slate-900 p-8 rounded-2xl shadow-lg shadow-slate-200/60 dark:shadow-black/40 border border-rose-200 dark:border-rose-800/70 max-w-sm w-full text-center space-y-6">
@@ -153,6 +156,7 @@ function AppContent() {
 
           {/* User Action Right */}
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton />
             <ThemeToggleButton />
             <div className="hidden sm:flex flex-col items-end ml-1">
               <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 leading-tight max-w-[160px] truncate">

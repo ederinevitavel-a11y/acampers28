@@ -18,6 +18,7 @@ import { collection, addDoc, doc, updateDoc, deleteDoc } from 'firebase/firestor
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { exportIntelligencePdf } from '../lib/intelligencePdf';
 import { useTheme } from '../contexts/ThemeContext';
+import { RepolhinhoPanel, type RepolhinhoSnapshot } from './RepolhinhoPanel';
 
 const YIELD_CATEGORY = 'Rendimento da Conta';
 const OUTFLOW_CATEGORY = 'Saída / Empréstimo';
@@ -768,6 +769,79 @@ const Dashboard: React.FC = () => {
     });
   };
 
+  const repolhinhoSnapshot: RepolhinhoSnapshot = {
+    dataReferencia: today.toISOString().split('T')[0],
+    diasRestantes: daysRemaining,
+    totalInscritos: analytics.totalInscritos,
+    totalTitulares: analytics.totalTitulares,
+    totalDependentes: analytics.breakdown.dependentsCount,
+    quitadosCount: Math.max(0, analytics.paidCount - analytics.exemptCount),
+    emDiaCount: analytics.onTrackCount,
+    emAtrasoCount: analytics.overdueCount,
+    isentosCount: analytics.exemptCount,
+    parcelasVencidasQtd: analytics.overdueInstallmentsCount,
+    totalEmAtraso: Number(analytics.totalOverdueAmount.toFixed(2)),
+    arrecadadoParcelas: Number(analytics.installmentsCollected.toFixed(2)),
+    previstoParcelas: Number(analytics.installmentsExpected.toFixed(2)),
+    eventosLiquido: Number(analytics.eventsOnlyNetCash.toFixed(2)),
+    rendimentosLiquido: Number(analytics.yieldsNetCash.toFixed(2)),
+    saidasLiquido: Number(analytics.outflowsNetCash.toFixed(2)),
+    totalArrecadado: Number(analytics.totalCollected.toFixed(2)),
+    metaTotalProjetada: Number(analytics.totalExpected.toFixed(2)),
+    saldoAReceberParcelas: Number(analytics.totalPending.toFixed(2)),
+    progressoMetaPercent: Number(analytics.collectionProgress.toFixed(1)),
+    sitioTotal: Number(expensesAnalytics.totalToPay.toFixed(2)),
+    sitioPago: Number(expensesAnalytics.totalPaid.toFixed(2)),
+    sitioPendente: Number(expensesAnalytics.totalPending.toFixed(2)),
+    sitioPagoPercent: Number(expensesAnalytics.paidPercentage.toFixed(1)),
+    saldoProjetadoFinal: Number(projectedBalance.toFixed(2)),
+    caixaLivreAtual: Number(currentCashVsPaid.toFixed(2)),
+    passageirosOnibus: analytics.breakdown.onibus,
+    passageirosCarro: analytics.breakdown.carro,
+    capacidadePorOnibus: BUS_CAPACITY,
+    onibusNecessarios: busesNeeded,
+    ocupacaoOnibusPercent: Number(busOccupancyRate.toFixed(1)),
+    vagasLivresOnibus: freeBusSeats,
+    pendenciasProximos7DiasQtd: pendingCollections.length,
+    pendenciasProximos7DiasValor: Number(
+      pendingCollections.reduce((sum, item) => sum + item.amount, 0).toFixed(2)
+    ),
+    proximoVencimentoSitio: expensesAnalytics.upcomingUnpaid
+      ? {
+          parcela: expensesAnalytics.upcomingUnpaid.installmentNumber,
+          dueDate: expensesAnalytics.upcomingUnpaid.dueDate,
+          amount: Number(expensesAnalytics.upcomingUnpaid.amount.toFixed(2)),
+        }
+      : null,
+    ageCategories: analytics.ageData.map((item) => ({
+      name: item.name,
+      count: item.value,
+      revenue: Number(item.revenue.toFixed(2)),
+    })),
+    eventCategories: eventsAnalytics.categoryBreakdown.map((item) => ({
+      category: item.category,
+      netCash: Number(item.netCash.toFixed(2)),
+    })),
+    flowMonthly: analytics.flowChartData.map((item) => ({
+      month: item.month,
+      expected: Number(item.expected.toFixed(2)),
+      collected: Number(item.collected.toFixed(2)),
+      gap: Number(item.gap.toFixed(2)),
+    })),
+    cumulative: cumulativeProjectionData.map((item) => ({
+      month: item.month,
+      receitaPrevistaAcumulada: Number(item.receitaAcumuladaPrevista.toFixed(2)),
+      caixaRecebidoAcumulado: Number(item.caixaAcumuladoRecebido.toFixed(2)),
+      custoSitioAcumulado: Number(item.custoSitioAcumulado.toFixed(2)),
+    })),
+    siteInstallments: expensesAnalytics.sortedExpenses.map((exp) => ({
+      parcela: exp.installmentNumber,
+      dueDate: exp.dueDate,
+      amount: Number(exp.amount.toFixed(2)),
+      isPaid: Boolean(exp.isPaid),
+    })),
+  };
+
   return (
     <div className="space-y-6">
       {/* Executive Page Header */}
@@ -983,6 +1057,9 @@ const Dashboard: React.FC = () => {
           </div>
         </div>
       </section>
+
+      {/* Assistente Inteligente Repolhinho */}
+      <RepolhinhoPanel snapshot={repolhinhoSnapshot} />
 
       {/* Primary Charts Row: Arrecadação Donut + Fluxo Mensal */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">

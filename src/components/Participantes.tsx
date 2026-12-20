@@ -161,7 +161,7 @@ const Participantes: React.FC = () => {
   const [selectedParticipantId, setSelectedParticipantId] = useState<string | null>(null);
   const [showPixModal, setShowPixModal] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'overdue' | 'ontrack' | 'paid' | 'exempt'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'overdue' | 'currentMonthPending' | 'ontrack' | 'paid' | 'exempt'>('all');
   const [logoBase64, setLogoBase64] = useState<string | null>(null);
   const [logoBgColor, setLogoBgColor] = useState<[number, number, number]>([15, 23, 42]);
   const [pixQrBase64, setPixQrBase64] = useState<string | null>(null);
@@ -391,6 +391,77 @@ const Participantes: React.FC = () => {
       count: overdueInsts.length
     };
   };
+
+  const currentCalendarMonth = useMemo(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  }, []);
+
+  const currentMonthLabel = useMemo(
+    () => formatShortMonthYear(currentCalendarMonth),
+    [currentCalendarMonth]
+  );
+
+  const currentMonthStats = useMemo(() => {
+    const pendingMap: Record<string, { amount: number; dueDate: string; count: number; isPastDue: boolean }> = {};
+    let totalDueTitulares = 0;
+    let paidThisMonthTitulares = 0;
+    let pendingAmount = 0;
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    allParticipants.forEach(p => {
+      if (!p.totalValue || p.totalValue === 0) return;
+
+      const monthInsts = allInstallments.filter(
+        inst => inst.participantId === p.id && inst.month === currentCalendarMonth
+      );
+      if (monthInsts.length === 0) return;
+
+      totalDueTitulares++;
+
+      if (p.isPaid) {
+        paidThisMonthTitulares++;
+        return;
+      }
+
+      const unpaidMonthInsts = monthInsts.filter(
+        inst => !inst.isPaid && Math.max(0, inst.amount - (inst.paidAmount || 0)) > 0.01
+      );
+
+      if (unpaidMonthInsts.length === 0) {
+        paidThisMonthTitulares++;
+        return;
+      }
+
+      const remaining = unpaidMonthInsts.reduce(
+        (sum, inst) => sum + Math.max(0, inst.amount - (inst.paidAmount || 0)),
+        0
+      );
+      const sortedUnpaid = [...unpaidMonthInsts].sort((a, b) =>
+        (a.dueDate || `${a.month}-10`).localeCompare(b.dueDate || `${b.month}-10`)
+      );
+      const firstDue = sortedUnpaid[0].dueDate || `${currentCalendarMonth}-10`;
+      const isPastDue = new Date(firstDue + 'T12:00:00') < today;
+
+      pendingMap[p.id] = {
+        amount: remaining,
+        dueDate: firstDue,
+        count: unpaidMonthInsts.length,
+        isPastDue,
+      };
+      pendingAmount += remaining;
+    });
+
+    return {
+      pendingMap,
+      pendingCount: Object.keys(pendingMap).length,
+      pendingAmount,
+      totalDueTitulares,
+      paidThisMonthTitulares,
+    };
+  }, [allParticipants, allInstallments, currentCalendarMonth]);
 
   const summaryStats = useMemo(() => {
     let totalDependents = 0;
@@ -1366,6 +1437,7 @@ const Participantes: React.FC = () => {
     if (statusFilter === 'exempt' && !isExempt) return false;
     if (statusFilter === 'paid' && (isExempt || !p.isPaid)) return false;
     if (statusFilter === 'overdue' && !isOverdue) return false;
+    if (statusFilter === 'currentMonthPending' && !currentMonthStats.pendingMap[p.id]) return false;
     if (statusFilter === 'ontrack' && (isExempt || p.isPaid || isOverdue)) return false;
 
     const searchNormalized = normalizeText(searchTerm);
@@ -1734,6 +1806,7 @@ const Participantes: React.FC = () => {
         <div className="flex flex-wrap items-center gap-1.5">
           {[
             { id: 'all' as const, label: 'Todos', count: summaryStats.totalTitulares },
+            { id: 'currentMonthPending' as const, label: `Faltam em ${currentMonthLabel}`, count: currentMonthStats.pendingCount },
             { id: 'overdue' as const, label: 'Em Atraso', count: summaryStats.overdueCount },
             { id: 'ontrack' as const, label: 'Em Dia', count: summaryStats.onTrackCount },
             { id: 'paid' as const, label: 'Quitados', count: summaryStats.paidCount },
@@ -1746,14 +1819,45 @@ const Participantes: React.FC = () => {
               className={cn(
                 "px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer border whitespace-nowrap shrink-0 tabular-nums",
                 statusFilter === tab.id
-                  ? "bg-slate-900 text-white border-slate-900 dark:bg-blue-600 dark:border-blue-600"
-                  : "bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  ? tab.id === 'currentMonthPending'
+                    ? "bg-amber-600 text-white border-amber-600 dark:bg-amber-500 dark:border-amber-500 dark:text-slate-950"
+                    : "bg-slate-900 text-white border-slate-900 dark:bg-blue-600 dark:border-blue-600"
+                  : tab.id === 'currentMonthPending' && tab.count > 0
+                    ? "bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/70 hover:bg-amber-100 dark:hover:bg-amber-950/80"
+                    : "bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
               )}
             >
               {tab.label} ({tab.count})
             </button>
           ))}
         </div>
+
+        {statusFilter === 'currentMonthPending' && (
+          <div className="mt-1 p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/35 border border-amber-200/90 dark:border-amber-800/70 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                <CalendarIcon size={16} />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                  Mês vigente ({currentMonthLabel}): {currentMonthStats.pendingCount} {currentMonthStats.pendingCount === 1 ? 'titular ainda falta pagar' : 'titulares ainda faltam pagar'}
+                </p>
+                <p className="text-[11px] text-amber-800/80 dark:text-amber-300/85 tabular-nums">
+                  {currentMonthStats.paidThisMonthTitulares} de {currentMonthStats.totalDueTitulares} com parcela em {currentMonthLabel} já pagaram
+                  {currentMonthStats.totalDueTitulares > 0
+                    ? ` (${Math.round((currentMonthStats.paidThisMonthTitulares / currentMonthStats.totalDueTitulares) * 100)}%)`
+                    : ''}
+                </p>
+              </div>
+            </div>
+            <div className="text-left sm:text-right shrink-0">
+              <p className="text-[11px] font-semibold text-amber-800/80 dark:text-amber-300/80">Total pendente em {currentMonthLabel}</p>
+              <p className="text-base font-extrabold font-mono text-amber-800 dark:text-amber-300 tabular-nums">
+                {formatCurrency(currentMonthStats.pendingAmount)}
+              </p>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Modal Form: Novo / Editar Acamper */}
@@ -2638,6 +2742,28 @@ const Participantes: React.FC = () => {
                             <p className="text-[11px] font-semibold text-rose-700/80 dark:text-rose-300/80">Total em Atraso</p>
                             <p className="text-base font-extrabold font-mono text-rose-700 dark:text-rose-300 tabular-nums">
                               {formatCurrency(overdueInfo.amount)}
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
+                      {statusFilter === 'currentMonthPending' && !isOverdue && currentMonthStats.pendingMap[p.id] && (
+                        <div className="mt-4 bg-amber-50/70 dark:bg-amber-950/35 border border-amber-200/90 dark:border-amber-800/70 p-3.5 rounded-xl flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3">
+                            <div className="w-8 h-8 rounded-lg bg-amber-100 dark:bg-amber-900/60 flex items-center justify-center text-amber-700 dark:text-amber-300 shrink-0">
+                              <CalendarIcon size={16} />
+                            </div>
+                            <div>
+                              <p className="text-xs font-bold text-amber-900 dark:text-amber-200">Parcela de {currentMonthLabel} pendente</p>
+                              <p className="text-xs text-amber-800/80 dark:text-amber-300/85 tabular-nums">
+                                Vence em {formatDate(currentMonthStats.pendingMap[p.id].dueDate)}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <p className="text-[11px] font-semibold text-amber-800/80 dark:text-amber-300/80">Falta neste mês</p>
+                            <p className="text-base font-extrabold font-mono text-amber-800 dark:text-amber-300 tabular-nums">
+                              {formatCurrency(currentMonthStats.pendingMap[p.id].amount)}
                             </p>
                           </div>
                         </div>
