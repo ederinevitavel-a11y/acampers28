@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import { GoogleGenAI } from '@google/genai';
 import { initializeApp as initAdminApp, getApps } from 'firebase-admin/app';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
@@ -289,7 +289,22 @@ async function callGeminiWithRetry(params: CreateModelParams) {
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '64kb' }));
+app.use(express.json({ limit: '256kb' }));
+app.use('/api', (err: unknown, _req: Request, res: Response, next: NextFunction) => {
+  if (err && typeof err === 'object') {
+    const status = (err as { status?: number; statusCode?: number }).status
+      || (err as { statusCode?: number }).statusCode;
+    if (status === 413) {
+      res.status(413).json({ error: 'Os dados enviados para análise ficaram grandes demais.' });
+      return;
+    }
+    if (status === 400) {
+      res.status(400).json({ error: 'Formato de requisição inválido.' });
+      return;
+    }
+  }
+  next(err);
+});
 
 app.post('/api/repolhinho', async (req: Request, res: Response) => {
   const authorized = await verifyAdminAuth(req, res);
